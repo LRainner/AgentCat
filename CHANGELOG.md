@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.2](https://github.com/LRainner/AgentCat/compare/v1.11.1...v1.11.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dsh:** support DSH 0.3 plugin compatibility ([#64](https://github.com/LRainner/AgentCat/issues/64)) ([3c720aa](https://github.com/LRainner/AgentCat/commit/3c720aadac72cfe01a4190a7cdb0970a490992d2))
+
 ## [1.11.1](https://github.com/LRainner/AgentCat/compare/v1.11.0...v1.11.1) (2026-11-03)
 
 
