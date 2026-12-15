@@ -132,8 +132,9 @@ fn legacy_install_present(home: &Path) -> bool {
 }
 
 /// Remove the legacy copied package and the row the old installer wrote.
-/// Unreadable layers belong to the user, so a failure there never blocks the
-/// npm bundle install.
+/// Failures name the file so the user can close whatever locks it; they must
+/// not be ignored, because a leftover row keeps the managed install reporting
+/// itself as incomplete.
 fn cleanup_legacy(home: &Path) -> Result<(), String> {
     let root = profiles_dir(home).join("node_modules").join(PLUGIN_NAME);
     if root.is_dir() {
@@ -141,29 +142,109 @@ fn cleanup_legacy(home: &Path) -> Result<(), String> {
             .map_err(|error| format!("清理 {} 失败：{error}", root.display()))?;
     }
     for path in legacy_patch_files(home) {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
+        let content = fs::read_to_string(&path)
+            .map_err(|error| format!("读取旧版插件配置 {} 失败：{error}", path.display()))?;
         let updated = remove_insert_block(&content);
         if updated != content {
-            let _ = config::atomic_write(&path, updated.as_bytes());
+            config::atomic_write(&path, updated.as_bytes()).map_err(|error| {
+                format!(
+                    "清理旧版插件配置 {} 失败：{error}。请关闭占用该文件的程序后重试",
+                    path.display()
+                )
+            })?;
         }
     }
     Ok(())
 }
 
-fn dsh_command() -> Command {
+/// Locate the `dsh` launcher. GUI launches inherit a minimal PATH, so the
+/// package-manager locations are probed explicitly before giving up.
+fn find_dsh() -> Option<PathBuf> {
+    if let Some(program) = path_dsh() {
+        return Some(program);
+    }
+    dsh_candidates().into_iter().find(|path| path.is_file())
+}
+
+#[cfg(windows)]
+fn path_dsh() -> Option<PathBuf> {
+    let output = Command::new("where").arg("dsh").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+#[cfg(not(windows))]
+fn path_dsh() -> Option<PathBuf> {
+    let output = Command::new("which").arg("dsh").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    path.is_file().then_some(path)
+}
+
+#[cfg(windows)]
+fn dsh_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for variable in ["APPDATA", "ProgramFiles", "LOCALAPPDATA"] {
+        let Some(root) = std::env::var_os(variable) else {
+            continue;
+        };
+        let root = PathBuf::from(root);
+        candidates.push(root.join("npm").join("dsh.cmd"));
+        candidates.push(root.join("nodejs").join("dsh.cmd"));
+    }
+    candidates
+}
+
+#[cfg(not(windows))]
+fn dsh_candidates() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = [
+        "/usr/local/bin/dsh",
+        "/opt/homebrew/bin/dsh",
+        "/usr/bin/dsh",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    let Some(home) = std::env::var_os("HOME") else {
+        return candidates;
+    };
+    let home = PathBuf::from(home);
+    candidates.push(home.join(".npm-global").join("bin").join("dsh"));
+    candidates.push(home.join(".local").join("bin").join("dsh"));
+    candidates.push(home.join(".volta").join("bin").join("dsh"));
+    let versions = home.join(".nvm").join("versions").join("node");
+    if let Ok(entries) = fs::read_dir(versions) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("bin").join("dsh");
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates
+}
+
+fn dsh_process(program: &Path) -> Command {
     #[cfg(windows)]
     {
         // `dsh` is a `.cmd` shim on Windows, which CreateProcess cannot launch
         // directly.
         let mut command = Command::new("cmd");
-        command.args(["/C", "dsh"]);
+        command.arg("/C").arg(program);
         command
     }
     #[cfg(not(windows))]
     {
-        Command::new("dsh")
+        Command::new(program)
     }
 }
 
@@ -178,10 +259,14 @@ fn dsh_plugin_args(profile: &str, action: &str, target: &str) -> Vec<String> {
 }
 
 fn run_dsh(args: &[String]) -> Result<(), String> {
-    let output = dsh_command()
+    let program = find_dsh().ok_or_else(|| {
+        "找不到 dsh。请先安装 DeepSeek Harness 的 Node.js 包，或把 dsh 所在目录加入 PATH 后重试。"
+            .to_string()
+    })?;
+    let output = dsh_process(&program)
         .args(args)
         .output()
-        .map_err(|error| format!("无法运行 dsh：{error}。请确认 dsh 已在 PATH 中。"))?;
+        .map_err(|error| format!("无法运行 {}：{error}", program.display()))?;
     if output.status.success() {
         return Ok(());
     }
@@ -208,20 +293,13 @@ fn installed_version(home: &Path, profile: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-pub fn status() -> Result<DshHookStatus, String> {
-    status_at(&dsh_home()?)
-}
-
-fn status_at(home: &Path) -> Result<DshHookStatus, String> {
-    let profile = resolve_profile(home);
-    let manifest_path = profile_dir(home, &profile).join("package.json");
-    let manifest = profile_manifest(home, &profile);
+fn managed_entry(home: &Path, profile: &str) -> (bool, bool) {
+    let manifest = profile_manifest(home, profile);
     let dependency = manifest
         .as_ref()
         .and_then(|json| json.get("dependencies"))
         .and_then(|dependencies| dependencies.get(PLUGIN_NAME))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+        .is_some();
     let bundled = manifest
         .as_ref()
         .and_then(|json| json.pointer("/dsh/profile/bundles"))
@@ -231,13 +309,24 @@ fn status_at(home: &Path) -> Result<DshHookStatus, String> {
                 .iter()
                 .any(|item| item.as_str() == Some(PLUGIN_NAME))
         });
+    (dependency, bundled)
+}
+
+pub fn status() -> Result<DshHookStatus, String> {
+    status_at(&dsh_home()?)
+}
+
+fn status_at(home: &Path) -> Result<DshHookStatus, String> {
+    let profile = resolve_profile(home);
+    let manifest_path = profile_dir(home, &profile).join("package.json");
+    let (dependency, bundled) = managed_entry(home, &profile);
     let plugin_source_exists = profile_dir(home, &profile)
         .join("node_modules")
         .join(PLUGIN_NAME)
         .join("package.json")
         .is_file();
     let legacy = legacy_install_present(home);
-    let installed = dependency.is_some() && bundled && plugin_source_exists && !legacy;
+    let installed = dependency && bundled && plugin_source_exists && !legacy;
     let message = if legacy {
         format!("检测到旧版安装，请重新连接以迁移到 {PLUGIN_NAME}@{PLUGIN_VERSION}")
     } else if installed {
@@ -250,7 +339,7 @@ fn status_at(home: &Path) -> Result<DshHookStatus, String> {
             ),
             None => "插件安装不完整；请重新连接以修复".to_string(),
         }
-    } else if dependency.is_some() || bundled {
+    } else if dependency || bundled {
         "插件安装不完整；请重新连接以修复".to_string()
     } else {
         "尚未安装 DeepSeek Harness 插件".to_string()
@@ -271,12 +360,14 @@ pub fn install() -> Result<DshHookStatus, String> {
 
 fn install_at(home: &Path) -> Result<DshHookStatus, String> {
     let profile = resolve_profile(home);
-    cleanup_legacy(home)?;
+    // Install the bundle first: a failed `dsh plugin add` leaves the legacy
+    // bridge and its patch row untouched, so the user keeps the working setup.
     run_dsh(&dsh_plugin_args(
         &profile,
         "add",
         &format!("{PLUGIN_NAME}@{PLUGIN_VERSION}"),
     ))?;
+    cleanup_legacy(home)?;
     status_at(home)
 }
 
@@ -287,20 +378,16 @@ pub fn uninstall() -> Result<DshHookStatus, String> {
 fn uninstall_at(home: &Path) -> Result<DshHookStatus, String> {
     let profile = resolve_profile(home);
     // A profile that never had the bundle makes pnpm fail, but the legacy sweep
-    // is still the right outcome. Report the dsh failure only when the managed
-    // install survived it.
+    // is still the right outcome. Report the dsh failure only when the profile
+    // still records the managed install.
     let removed = run_dsh(&dsh_plugin_args(&profile, "remove", PLUGIN_NAME));
     cleanup_legacy(home)?;
+    let status = status_at(home)?;
+    let (dependency, bundled) = managed_entry(home, &profile);
     match removed {
-        Ok(()) => status_at(home),
-        Err(error) => {
-            let status = status_at(home)?;
-            if status.installed {
-                Err(error)
-            } else {
-                Ok(status)
-            }
-        }
+        Ok(()) => Ok(status),
+        Err(_) if !dependency && !bundled => Ok(status),
+        Err(error) => Err(error),
     }
 }
 
