@@ -6,17 +6,13 @@
 
 ## 安装
 
-把插件写入用户补丁层（`$DSH_HOME/profiles/<name>/cordis.patch.yml`）：
+插件发布在 npm 上，包名为 `dsh-session-agent-cat`，通过 DSH 自带的安装器装进 profile：
 
-```yaml
-- insert:
-    - id: session-agent-cat
-      name: 'dsh-session-agent-cat'
-      config:
-        enabled: true
+```sh
+dsh plugin --profile <name> add dsh-session-agent-cat@0.1.4
 ```
 
-插件包需要能解析到 `$DSH_HOME/profiles/node_modules/dsh-session-agent-cat`。在 Agent Cat 的「设置 → 智能体 → DeepSeek Harness」点「连接」会自动完成这两步。补丁改动会热重载，但插件包只在启动时加载 —— 首次安装或更新后请重启 DeepSeek Harness。
+包内声明了 `dsh.bundle.patch`，DSH 会把包装进 profile、追加到 `dsh.profile.bundles`，并自动应用 bundle 的补丁层。在 Agent Cat 的「设置 → 智能体 → DeepSeek Harness」点「连接」会自动执行这条命令。补丁改动会热重载，但插件包只在启动时加载 —— 首次安装或更新后请重启 DeepSeek Harness。
 
 `enabled` 默认为 `true`，设为 `false` 可停止转发；`endpoint` 可覆盖默认本地端点（macOS 为 `~/.config/agent-cat/agent-cat.sock`，Windows 为 `%APPDATA%\io.github.agent-cat\agent-cat.endpoint`）。
 

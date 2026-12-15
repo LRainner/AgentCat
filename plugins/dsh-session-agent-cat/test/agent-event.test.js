@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mapSessionEvent } from "./agent-event.js";
+import { mapSessionEvent } from "../lib/agent-event.js";
 
 function session(id = "session-1") {
   return { id };

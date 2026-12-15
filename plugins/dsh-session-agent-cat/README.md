@@ -11,22 +11,18 @@ contents, and terminal output never leave the harness process.
 
 ## Install
 
-Add the plugin to a user patch layer
-(`$DSH_HOME/profiles/<name>/cordis.patch.yml`):
+The plugin is published on npm as `dsh-session-agent-cat`. Install it into a
+profile with DSH's own installer:
 
-```yaml
-- insert:
-    - id: session-agent-cat
-      name: 'dsh-session-agent-cat'
-      config:
-        enabled: true
+```sh
+dsh plugin --profile <name> add dsh-session-agent-cat@0.1.4
 ```
 
-The package must resolve under
-`$DSH_HOME/profiles/node_modules/dsh-session-agent-cat`. Agent Cat's
-Settings → Agents → DeepSeek Harness → **Connect** does both steps
-automatically. Patch changes hot-reload, but the plugin package is only loaded
-at startup — restart DeepSeek Harness after the first install or an update.
+The package declares `dsh.bundle.patch`, so DSH links it into the profile,
+appends it to `dsh.profile.bundles`, and applies the bundle patch layer. Agent
+Cat's Settings → Agents → DeepSeek Harness → **Connect** runs this command for
+you. Patch changes hot-reload, but the plugin package is only loaded at
+startup — restart DeepSeek Harness after the first install or an update.
 
 `enabled` defaults to `true`; set it to `false` to stop forwarding. `endpoint`
 overrides the default local endpoint (`~/.config/agent-cat/agent-cat.sock` on
