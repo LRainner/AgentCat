@@ -162,30 +162,63 @@ fn remove_marker_from_patch(path: &Path) -> Result<(), String> {
 struct DshLauncher {
     program: PathBuf,
     prefix_args: Vec<PathBuf>,
-    prepend_path: Option<PathBuf>,
+    prepend_paths: Vec<PathBuf>,
     via_shell: bool,
 }
 
 fn find_dsh_launcher() -> Option<DshLauncher> {
     if let Some(program) = find_dsh_program() {
+        let mut prepend_paths = Vec::new();
+        if let Some(parent) = program.parent() {
+            prepend_paths.push(parent.to_path_buf());
+        }
+        // npm shims (`dsh.cmd` on Windows, the `/bin/sh` wrapper on Unix) run
+        // `node` from PATH, so the runtime has to stay resolvable too.
+        if let Some(node) = find_node() {
+            if let Some(parent) = node.parent() {
+                let parent = parent.to_path_buf();
+                if !prepend_paths.contains(&parent) {
+                    prepend_paths.push(parent);
+                }
+            }
+        }
         return Some(DshLauncher {
-            prepend_path: program.parent().map(Path::to_path_buf),
-            via_shell: cfg!(windows)
-                && program
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd")),
+            prepend_paths,
+            via_shell: is_shell_script(&program),
             program,
             prefix_args: Vec::new(),
         });
     }
     let package = find_dsh_package()?;
     let node = find_node()?;
+    let mut prepend_paths = Vec::new();
+    if let Some(parent) = node.parent() {
+        prepend_paths.push(parent.to_path_buf());
+    }
     Some(DshLauncher {
-        prepend_path: node.parent().map(Path::to_path_buf),
+        prepend_paths,
         via_shell: false,
         program: node,
         prefix_args: vec![package.join("lib").join("bin.js")],
     })
+}
+
+fn is_shell_script(program: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        program
+            .extension()
+            .map(|extension| {
+                let extension = extension.to_string_lossy().to_ascii_lowercase();
+                extension == "cmd" || extension == "bat"
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        false
+    }
 }
 
 fn find_dsh_program() -> Option<PathBuf> {
@@ -217,7 +250,26 @@ fn path_program(name: &str) -> Option<PathBuf> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(PathBuf::from)
-        .find(|path| path.is_file())
+        .find_map(windows_launchable)
+}
+
+/// `where` also lists the extensionless npm shim, which is a shell script that
+/// CreateProcess cannot start. Resolve it to the `.cmd` sibling and keep only
+/// launchable files.
+#[cfg(windows)]
+fn windows_launchable(path: PathBuf) -> Option<PathBuf> {
+    match path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("exe") | Some("com") | Some("cmd") | Some("bat") => Some(path),
+        Some(_) => None,
+        None => {
+            let cmd = path.with_extension("cmd");
+            cmd.is_file().then_some(cmd)
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -249,8 +301,20 @@ fn login_shell_program(name: &str) -> Option<PathBuf> {
     if !output.status.success() {
         return None;
     }
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    path.is_file().then_some(path)
+    first_existing_path(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Take the last non-empty line that names an existing file. Login shells print
+/// banners and prompt text to stdout, so the whole output is not a path.
+#[cfg(unix)]
+fn first_existing_path(output: &str) -> Option<PathBuf> {
+    output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
 }
 
 #[cfg(windows)]
@@ -348,19 +412,26 @@ fn node_candidates() -> Vec<PathBuf> {
     candidates.push(home.join(".volta").join("bin").join("node"));
     candidates.push(home.join(".npm-global").join("bin").join("node"));
     candidates.push(home.join(".local").join("bin").join("node"));
-    for root in [
-        home.join(".nvm").join("versions").join("node"),
+    // nvm keeps `bin/node` beside each version; fnm nests an `installation`
+    // directory under it.
+    if let Ok(entries) = fs::read_dir(home.join(".nvm").join("versions").join("node")) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("bin").join("node");
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(
         home.join(".local")
             .join("share")
             .join("fnm")
             .join("node-versions"),
-    ] {
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("bin").join("node");
-                if candidate.is_file() {
-                    candidates.push(candidate);
-                }
+    ) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("installation").join("bin").join("node");
+            if candidate.is_file() {
+                candidates.push(candidate);
             }
         }
     }
@@ -504,8 +575,8 @@ fn run_dsh(args: &[String]) -> Result<(), String> {
     command.args(&launcher.prefix_args);
     // `dsh` is a Node script (or a `.cmd` shim that runs one), so the sibling
     // `node` has to resolve even when the GUI inherited a minimal PATH.
-    if let Some(parent) = launcher.prepend_path {
-        let mut paths = vec![parent];
+    if !launcher.prepend_paths.is_empty() {
+        let mut paths = launcher.prepend_paths.clone();
         paths.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
@@ -960,6 +1031,44 @@ mod tests {
         fs::write(package.join("package.json"), r#"{"name":"other"}"#).unwrap();
 
         assert!(npx_packages(&home).is_empty());
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_launcher_skips_the_extensionless_npm_shim() {
+        let home = temp_home("win-launcher");
+        fs::create_dir_all(&home).unwrap();
+        let shim = home.join("dsh");
+        let cmd = home.join("dsh.cmd");
+        fs::write(&shim, "").unwrap();
+        fs::write(&cmd, "").unwrap();
+
+        assert_eq!(windows_launchable(shim), Some(cmd));
+
+        let exe = home.join("dsh.exe");
+        fs::write(&exe, "").unwrap();
+        assert_eq!(windows_launchable(exe.clone()), Some(exe));
+
+        let ps1 = home.join("dsh.ps1");
+        fs::write(&ps1, "").unwrap();
+        assert_eq!(windows_launchable(ps1), None);
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_shell_output_skips_printed_banners() {
+        let home = temp_home("login-shell");
+        fs::create_dir_all(&home).unwrap();
+        let node = home.join("node");
+        fs::write(&node, "").unwrap();
+
+        let output = format!("welcome to zsh\n{}\n", node.display());
+        assert_eq!(first_existing_path(&output), Some(node));
+        assert_eq!(first_existing_path("banner only\n"), None);
 
         fs::remove_dir_all(&home).unwrap();
     }
