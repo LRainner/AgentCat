@@ -156,18 +156,59 @@ fn remove_marker_from_patch(path: &Path) -> Result<(), String> {
     })
 }
 
-/// Locate the `dsh` launcher. GUI launches inherit a minimal PATH, so the
-/// package-manager locations are probed explicitly before giving up.
-fn find_dsh() -> Option<PathBuf> {
-    if let Some(program) = path_dsh() {
-        return Some(program);
+/// A resolved way to run the DSH CLI. GUI launches inherit a minimal PATH, so
+/// the launcher either points at `dsh` itself or at a Node runtime plus the
+/// package entry, whichever the machine actually has.
+struct DshLauncher {
+    program: PathBuf,
+    prefix_args: Vec<PathBuf>,
+    prepend_path: Option<PathBuf>,
+    via_shell: bool,
+}
+
+fn find_dsh_launcher() -> Option<DshLauncher> {
+    if let Some(program) = find_dsh_program() {
+        return Some(DshLauncher {
+            prepend_path: program.parent().map(Path::to_path_buf),
+            via_shell: cfg!(windows)
+                && program
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd")),
+            program,
+            prefix_args: Vec::new(),
+        });
     }
-    dsh_candidates().into_iter().find(|path| path.is_file())
+    let package = find_dsh_package()?;
+    let node = find_node()?;
+    Some(DshLauncher {
+        prepend_path: node.parent().map(Path::to_path_buf),
+        via_shell: false,
+        program: node,
+        prefix_args: vec![package.join("lib").join("bin.js")],
+    })
+}
+
+fn find_dsh_program() -> Option<PathBuf> {
+    path_program("dsh")
+        .or_else(|| login_shell_program("dsh"))
+        .or_else(|| dsh_candidates().into_iter().find(|path| path.is_file()))
+}
+
+fn find_node() -> Option<PathBuf> {
+    if let Some(node) = std::env::var_os("DSH_NODE_EXECUTABLE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Some(node);
+    }
+    path_program("node")
+        .or_else(|| login_shell_program("node"))
+        .or_else(|| node_candidates().into_iter().find(|path| path.is_file()))
 }
 
 #[cfg(windows)]
-fn path_dsh() -> Option<PathBuf> {
-    let output = Command::new("where").arg("dsh").output().ok()?;
+fn path_program(name: &str) -> Option<PathBuf> {
+    let output = Command::new("where").arg(name).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -180,8 +221,31 @@ fn path_dsh() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn path_dsh() -> Option<PathBuf> {
-    let output = Command::new("which").arg("dsh").output().ok()?;
+fn path_program(name: &str) -> Option<PathBuf> {
+    let output = Command::new("which").arg(name).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    path.is_file().then_some(path)
+}
+
+#[cfg(windows)]
+fn login_shell_program(_name: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
+fn login_shell_program(name: &str) -> Option<PathBuf> {
+    // A GUI launch does not see the PATH a terminal builds from nvm, Volta,
+    // Homebrew or a global npm prefix; ask the login shell instead.
+    let shell = std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let output = Command::new(shell)
+        .args(["-lc", &format!("command -v {name}")])
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -232,19 +296,185 @@ fn dsh_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn dsh_process(program: &Path) -> Command {
-    #[cfg(windows)]
-    {
-        // `dsh` is a `.cmd` shim on Windows, which CreateProcess cannot launch
-        // directly.
-        let mut command = Command::new("cmd");
-        command.arg("/C").arg(program);
-        command
+#[cfg(windows)]
+fn node_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(variable) {
+            candidates.push(PathBuf::from(root).join("nodejs").join("node.exe"));
+        }
     }
-    #[cfg(not(windows))]
-    {
-        Command::new(program)
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        candidates.push(local.join("Volta").join("bin").join("node.exe"));
+        let fnm = local.join("fnm").join("node-versions");
+        if let Ok(entries) = fs::read_dir(fnm) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join("installation").join("node.exe");
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
     }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let nvm = PathBuf::from(appdata).join("nvm");
+        if let Ok(entries) = fs::read_dir(nvm) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join("node.exe");
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    candidates
+}
+
+#[cfg(not(windows))]
+fn node_candidates() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = [
+        "/usr/local/bin/node",
+        "/opt/homebrew/bin/node",
+        "/usr/bin/node",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    let Some(home) = std::env::var_os("HOME") else {
+        return candidates;
+    };
+    let home = PathBuf::from(home);
+    candidates.push(home.join(".volta").join("bin").join("node"));
+    candidates.push(home.join(".npm-global").join("bin").join("node"));
+    candidates.push(home.join(".local").join("bin").join("node"));
+    for root in [
+        home.join(".nvm").join("versions").join("node"),
+        home.join(".local")
+            .join("share")
+            .join("fnm")
+            .join("node-versions"),
+    ] {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join("bin").join("node");
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    candidates
+}
+
+/// Locate an installed `@deepseek-ai/dsh` package: the running installation's
+/// directory when the environment exposes it, then the npx cache that
+/// `npx @deepseek-ai/dsh` populates, then a global npm prefix.
+fn find_dsh_package() -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("DSH_INSTALL_DIR")
+        .map(PathBuf::from)
+        .filter(|directory| is_dsh_package(directory))
+    {
+        return Some(directory);
+    }
+    let mut packages: Vec<PathBuf> = Vec::new();
+    for cache in npm_cache_roots() {
+        packages.extend(npx_packages(&cache));
+    }
+    for root in global_npm_roots() {
+        let package = root.join("node_modules").join("@deepseek-ai").join("dsh");
+        if is_dsh_package(&package) {
+            packages.push(package);
+        }
+    }
+    packages.into_iter().max_by_key(|package| {
+        fs::metadata(package.join("package.json"))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    })
+}
+
+fn is_dsh_package(directory: &Path) -> bool {
+    if !directory.join("lib").join("bin.js").is_file() {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(directory.join("package.json")) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|manifest| {
+            manifest
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .as_deref()
+        == Some("@deepseek-ai/dsh")
+}
+
+fn npx_packages(cache: &Path) -> Vec<PathBuf> {
+    let mut packages = Vec::new();
+    let Ok(entries) = fs::read_dir(cache.join("_npx")) else {
+        return packages;
+    };
+    for entry in entries.flatten() {
+        let package = entry
+            .path()
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh");
+        if is_dsh_package(&package) {
+            packages.push(package);
+        }
+    }
+    packages
+}
+
+#[cfg(windows)]
+fn npm_cache_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for variable in ["LOCALAPPDATA", "APPDATA"] {
+        if let Some(root) = std::env::var_os(variable) {
+            roots.push(PathBuf::from(root).join("npm-cache"));
+        }
+    }
+    roots
+}
+
+#[cfg(not(windows))]
+fn npm_cache_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".npm"));
+    }
+    roots
+}
+
+#[cfg(windows)]
+fn global_npm_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        roots.push(PathBuf::from(program_files).join("nodejs"));
+    }
+    roots
+}
+
+#[cfg(not(windows))]
+fn global_npm_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = ["/usr/local/lib", "/opt/homebrew/lib"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        roots.push(home.join(".npm-global").join("lib"));
+        roots.push(home.join(".local").join("lib"));
+    }
+    roots
 }
 
 fn dsh_plugin_args(profile: &str, action: &str, target: &str) -> Vec<String> {
@@ -258,15 +488,24 @@ fn dsh_plugin_args(profile: &str, action: &str, target: &str) -> Vec<String> {
 }
 
 fn run_dsh(args: &[String]) -> Result<(), String> {
-    let program = find_dsh().ok_or_else(|| {
-        "找不到 dsh。请先安装 DeepSeek Harness 的 Node.js 包，或把 dsh 所在目录加入 PATH 后重试。"
+    let launcher = find_dsh_launcher().ok_or_else(|| {
+        "找不到可用的 dsh 或 Node.js。请先安装 Node.js 和 DeepSeek Harness（npx @deepseek-ai/dsh 也可以），或把 dsh 所在目录加入 PATH 后重试。"
             .to_string()
     })?;
-    let mut command = dsh_process(&program);
+    let mut command = if launcher.via_shell {
+        // `dsh` is a `.cmd` shim on Windows, which CreateProcess cannot launch
+        // directly.
+        let mut command = Command::new("cmd");
+        command.arg("/C").arg(&launcher.program);
+        command
+    } else {
+        Command::new(&launcher.program)
+    };
+    command.args(&launcher.prefix_args);
     // `dsh` is a Node script (or a `.cmd` shim that runs one), so the sibling
     // `node` has to resolve even when the GUI inherited a minimal PATH.
-    if let Some(parent) = program.parent() {
-        let mut paths = vec![parent.to_path_buf()];
+    if let Some(parent) = launcher.prepend_path {
+        let mut paths = vec![parent];
         paths.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
@@ -277,7 +516,7 @@ fn run_dsh(args: &[String]) -> Result<(), String> {
     let output = command
         .args(args)
         .output()
-        .map_err(|error| format!("无法运行 {}：{error}", program.display()))?;
+        .map_err(|error| format!("无法运行 {}：{error}", launcher.program.display()))?;
     if output.status.success() {
         return Ok(());
     }
@@ -680,6 +919,47 @@ mod tests {
 
         assert!(!patch_contains_marker(&patch));
         remove_marker_from_patch(&patch).unwrap();
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn npx_cache_package_is_discovered() {
+        let home = temp_home("npx-cache");
+        let package = home
+            .join("_npx")
+            .join("abc123")
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh");
+        fs::create_dir_all(package.join("lib")).unwrap();
+        fs::write(package.join("lib").join("bin.js"), "").unwrap();
+        fs::write(
+            package.join("package.json"),
+            r#"{"name":"@deepseek-ai/dsh","version":"0.3.0-rc.2"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(npx_packages(&home), vec![package.clone()]);
+        assert!(is_dsh_package(&package));
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn npx_cache_ignores_packages_without_the_dsh_name() {
+        let home = temp_home("npx-other");
+        let package = home
+            .join("_npx")
+            .join("abc")
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh");
+        fs::create_dir_all(package.join("lib")).unwrap();
+        fs::write(package.join("lib").join("bin.js"), "").unwrap();
+        fs::write(package.join("package.json"), r#"{"name":"other"}"#).unwrap();
+
+        assert!(npx_packages(&home).is_empty());
 
         fs::remove_dir_all(&home).unwrap();
     }
