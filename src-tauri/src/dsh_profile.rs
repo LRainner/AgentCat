@@ -37,6 +37,7 @@ pub struct DshHookStatus {
     pub patch_exists: bool,
     pub plugin_source_exists: bool,
     pub installed: bool,
+    pub legacy: bool,
     pub message: String,
 }
 
@@ -100,61 +101,59 @@ fn resolve_profile(home: &Path) -> String {
     resolve_profile_from(home, configured.as_deref())
 }
 
+fn contains_marker(bytes: &[u8]) -> bool {
+    bytes
+        .windows(PATCH_MARKER.len())
+        .any(|window| window == PATCH_MARKER.as_bytes())
+}
+
 fn patch_contains_marker(path: &Path) -> bool {
-    fs::read_to_string(path)
-        .map(|content| content.contains(PATCH_MARKER))
+    fs::read(path)
+        .map(|bytes| contains_marker(&bytes))
         .unwrap_or(false)
 }
 
-/// Every patch layer that could still carry the legacy marker: one per profile
-/// plus the home-level patch.
-fn legacy_patch_files(home: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = profile_names(home)
-        .into_iter()
-        .map(|name| profile_dir(home, &name).join("cordis.patch.yml"))
-        .filter(|path| path.is_file())
-        .collect();
-    let home_patch = home.join("cordis.patch.yml");
-    if home_patch.is_file() {
-        files.push(home_patch);
-    }
-    files
+fn profile_patch(home: &Path, profile: &str) -> PathBuf {
+    profile_dir(home, profile).join("cordis.patch.yml")
 }
 
-fn legacy_install_present(home: &Path) -> bool {
-    profiles_dir(home)
-        .join("node_modules")
-        .join(PLUGIN_NAME)
-        .is_dir()
-        || legacy_patch_files(home)
-            .iter()
-            .any(|path| patch_contains_marker(path))
+fn legacy_marker_in_home_patch(home: &Path) -> bool {
+    let path = home.join("cordis.patch.yml");
+    path.is_file() && patch_contains_marker(&path)
 }
 
-/// Remove the legacy copied package and the row the old installer wrote.
-/// Failures name the file so the user can close whatever locks it; they must
-/// not be ignored, because a leftover row keeps the managed install reporting
-/// itself as incomplete.
-fn cleanup_legacy(home: &Path) -> Result<(), String> {
-    let root = profiles_dir(home).join("node_modules").join(PLUGIN_NAME);
-    if root.is_dir() {
-        fs::remove_dir_all(&root)
-            .map_err(|error| format!("清理 {} 失败：{error}", root.display()))?;
+fn legacy_marker_in_profile_patch(home: &Path, profile: &str) -> bool {
+    let path = profile_patch(home, profile);
+    path.is_file() && patch_contains_marker(&path)
+}
+
+/// Remove our `- insert:` block from one patch layer. Files without the marker
+/// are left untouched, including unreadable or non-UTF-8 layers that belong to
+/// the user.
+fn remove_marker_from_patch(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
     }
-    for path in legacy_patch_files(home) {
-        let content = fs::read_to_string(&path)
-            .map_err(|error| format!("读取旧版插件配置 {} 失败：{error}", path.display()))?;
-        let updated = remove_insert_block(&content);
-        if updated != content {
-            config::atomic_write(&path, updated.as_bytes()).map_err(|error| {
-                format!(
-                    "清理旧版插件配置 {} 失败：{error}。请关闭占用该文件的程序后重试",
-                    path.display()
-                )
-            })?;
-        }
+    let bytes = fs::read(path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+    if !contains_marker(&bytes) {
+        return Ok(());
     }
-    Ok(())
+    let content = String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "{} 不是 UTF-8 文本，无法自动清理其中的旧版插件配置",
+            path.display()
+        )
+    })?;
+    let updated = remove_insert_block(&content);
+    if updated == content {
+        return Ok(());
+    }
+    config::atomic_write(path, updated.as_bytes()).map_err(|error| {
+        format!(
+            "写入 {} 失败：{error}。请关闭占用该文件的程序后重试",
+            path.display()
+        )
+    })
 }
 
 /// Locate the `dsh` launcher. GUI launches inherit a minimal PATH, so the
@@ -263,7 +262,19 @@ fn run_dsh(args: &[String]) -> Result<(), String> {
         "找不到 dsh。请先安装 DeepSeek Harness 的 Node.js 包，或把 dsh 所在目录加入 PATH 后重试。"
             .to_string()
     })?;
-    let output = dsh_process(&program)
+    let mut command = dsh_process(&program);
+    // `dsh` is a Node script (or a `.cmd` shim that runs one), so the sibling
+    // `node` has to resolve even when the GUI inherited a minimal PATH.
+    if let Some(parent) = program.parent() {
+        let mut paths = vec![parent.to_path_buf()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            command.env("PATH", joined);
+        }
+    }
+    let output = command
         .args(args)
         .output()
         .map_err(|error| format!("无法运行 {}：{error}", program.display()))?;
@@ -325,10 +336,20 @@ fn status_at(home: &Path) -> Result<DshHookStatus, String> {
         .join(PLUGIN_NAME)
         .join("package.json")
         .is_file();
-    let legacy = legacy_install_present(home);
+    let legacy_home = legacy_marker_in_home_patch(home);
+    let legacy_profile = legacy_marker_in_profile_patch(home, &profile);
+    let legacy = legacy_home || legacy_profile;
     let installed = dependency && bundled && plugin_source_exists && !legacy;
-    let message = if legacy {
-        format!("检测到旧版安装，请重新连接以迁移到 {PLUGIN_NAME}@{PLUGIN_VERSION}")
+    let message = if legacy_home {
+        format!(
+            "检测到 home 级旧版补丁行：{}。请先删除其中的 session-agent-cat 行后重试",
+            home.join("cordis.patch.yml").display()
+        )
+    } else if legacy_profile {
+        format!(
+            "检测到旧版安装，连接时将自动清理 {} 中的旧配置",
+            profile_patch(home, &profile).display()
+        )
     } else if installed {
         match installed_version(home, &profile).as_deref() {
             Some(version) if version == PLUGIN_VERSION => {
@@ -350,6 +371,7 @@ fn status_at(home: &Path) -> Result<DshHookStatus, String> {
         patch_exists: manifest_path.is_file(),
         plugin_source_exists,
         installed,
+        legacy,
         message,
     })
 }
@@ -360,14 +382,40 @@ pub fn install() -> Result<DshHookStatus, String> {
 
 fn install_at(home: &Path) -> Result<DshHookStatus, String> {
     let profile = resolve_profile(home);
-    // Install the bundle first: a failed `dsh plugin add` leaves the legacy
-    // bridge and its patch row untouched, so the user keeps the working setup.
-    run_dsh(&dsh_plugin_args(
+
+    // A home-level row applies to every profile, so changing it is the user's
+    // call. Installing beside it would duplicate the row id.
+    let home_patch = home.join("cordis.patch.yml");
+    if home_patch.is_file() && patch_contains_marker(&home_patch) {
+        return Err(format!(
+            "检测到 home 级旧版补丁行：{}。home 级 patch 影响所有 profile，请先删除其中的 session-agent-cat 行后重试。",
+            home_patch.display()
+        ));
+    }
+
+    // The legacy installer wrote the target profile's row by hand. Snapshot it
+    // so a failed `dsh plugin add` can restore the working bridge.
+    let patch = profile_patch(home, &profile);
+    let previous = if patch.is_file() && patch_contains_marker(&patch) {
+        Some(
+            fs::read_to_string(&patch)
+                .map_err(|error| format!("读取旧版插件配置 {} 失败：{error}", patch.display()))?,
+        )
+    } else {
+        None
+    };
+    remove_marker_from_patch(&patch)?;
+
+    if let Err(error) = run_dsh(&dsh_plugin_args(
         &profile,
         "add",
         &format!("{PLUGIN_NAME}@{PLUGIN_VERSION}"),
-    ))?;
-    cleanup_legacy(home)?;
+    )) {
+        if let Some(previous) = previous {
+            let _ = config::atomic_write(&patch, previous.as_bytes());
+        }
+        return Err(error);
+    }
     status_at(home)
 }
 
@@ -381,7 +429,7 @@ fn uninstall_at(home: &Path) -> Result<DshHookStatus, String> {
     // is still the right outcome. Report the dsh failure only when the profile
     // still records the managed install.
     let removed = run_dsh(&dsh_plugin_args(&profile, "remove", PLUGIN_NAME));
-    cleanup_legacy(home)?;
+    remove_marker_from_patch(&profile_patch(home, &profile))?;
     let status = status_at(home)?;
     let (dependency, bundled) = managed_entry(home, &profile);
     match removed {
@@ -579,27 +627,59 @@ mod tests {
     }
 
     #[test]
-    fn legacy_install_blocks_the_managed_state_until_cleanup() {
-        let home = temp_home("legacy");
-        let legacy_dir = profiles_dir(&home).join("node_modules").join(PLUGIN_NAME);
-        fs::create_dir_all(&legacy_dir).unwrap();
-        let patch = profile_dir(&home, "web").join("cordis.patch.yml");
-        fs::create_dir_all(patch.parent().unwrap()).unwrap();
+    fn profile_patch_marker_keeps_the_managed_state_incomplete_until_cleanup() {
+        let home = temp_home("legacy-profile");
+        write_profile(&home, "web", true);
+        let patch = profile_patch(&home, "web");
         fs::write(
             &patch,
             "# comment\n- insert:\n    - id: session-agent-cat\n      name: 'dsh-session-agent-cat'\n      config:\n        enabled: true\n",
         )
         .unwrap();
-        write_profile(&home, "web", true);
 
         let status = status_at(&home).unwrap();
+        assert!(status.legacy);
         assert!(!status.installed);
         assert!(status.message.contains("旧版"));
 
-        cleanup_legacy(&home).unwrap();
-        assert!(!legacy_dir.exists());
-        assert!(!fs::read_to_string(&patch).unwrap().contains(PATCH_MARKER));
+        remove_marker_from_patch(&patch).unwrap();
+        let cleaned = fs::read_to_string(&patch).unwrap();
+        assert!(!cleaned.contains(PATCH_MARKER));
+        assert!(cleaned.contains("# comment"));
         assert!(status_at(&home).unwrap().installed);
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn home_patch_marker_refuses_to_install() {
+        let home = temp_home("legacy-home");
+        fs::create_dir_all(profile_dir(&home, "web")).unwrap();
+        let home_patch = home.join("cordis.patch.yml");
+        fs::write(
+            &home_patch,
+            "- insert:\n    - id: session-agent-cat\n      name: 'dsh-session-agent-cat'\n",
+        )
+        .unwrap();
+
+        let error = install_at(&home).unwrap_err();
+        assert!(error.contains("home"));
+        assert!(fs::read_to_string(&home_patch)
+            .unwrap()
+            .contains(PATCH_MARKER));
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn binary_patch_without_marker_is_ignored() {
+        let home = temp_home("binary-patch");
+        let patch = profile_patch(&home, "web");
+        fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        fs::write(&patch, [0xFF, 0xFE, 0x00, 0x01]).unwrap();
+
+        assert!(!patch_contains_marker(&patch));
+        remove_marker_from_patch(&patch).unwrap();
 
         fs::remove_dir_all(&home).unwrap();
     }

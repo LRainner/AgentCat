@@ -31,7 +31,7 @@ import {
 
 type HookStatus = { path: string; exists: boolean; valid: boolean; globallyDisabled: boolean; installedEvents: number; expectedEvents: number; message: string };
 type HookRuntimeStatus = { receiverRunning: boolean; socketPath: string; verifiedAt: number | null; lastRealEventAt: number | null; lastRealEvent: string | null };
-type DshHookStatus = { harnessHome: string; patchPath: string; patchExists: boolean; pluginSourceExists: boolean; installed: boolean; message: string };
+type DshHookStatus = { harnessHome: string; patchPath: string; patchExists: boolean; pluginSourceExists: boolean; installed: boolean; legacy: boolean; message: string };
 type PetDirectoryInfo = { defaultPath: string; examplePath: string };
 type SettingsPage = "general" | "agents" | "about";
 type IntegrationId = "codex" | "claude-code" | "dsh";
