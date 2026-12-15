@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.1](https://github.com/LRainner/AgentCat/compare/v1.12.0...v1.12.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **dsh:** find the CLI through the npx cache and login shell ([#69](https://github.com/LRainner/AgentCat/issues/69)) ([0cdb06b](https://github.com/LRainner/AgentCat/commit/0cdb06b4933c8de2085e9753a2555f3cb6afccd0))
+
 ## [1.12.0](https://github.com/LRainner/AgentCat/compare/v1.11.2...v1.12.0) (2026-12-15)
 
 
