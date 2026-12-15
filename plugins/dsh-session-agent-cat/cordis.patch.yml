@@ -1,0 +1,5 @@
+- insert:
+    - id: session-agent-cat
+      name: dsh-session-agent-cat
+      config:
+        enabled: true
