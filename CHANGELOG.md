@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.0](https://github.com/LRainner/AgentCat/compare/v1.11.2...v1.12.0) (2026-12-15)
+
+
+### Features
+
+* **dsh:** publish the bridge plugin as an npm bundle ([#67](https://github.com/LRainner/AgentCat/issues/67)) ([60bc0a4](https://github.com/LRainner/AgentCat/commit/60bc0a429e6fa4891a7f9a9f485773362eadd8b6))
+
 ## [1.11.2](https://github.com/LRainner/AgentCat/compare/v1.11.1...v1.11.2) (2026-12-14)
 
 
