@@ -48,6 +48,49 @@ jobs:
           fi
           echo "id=${release_id}" >> "${GITHUB_OUTPUT}"
 
+  publish_plugin:
+    name: Publish DSH plugin
+    needs: prepare_release
+    if: needs.prepare_release.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare_release.outputs.release_sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Use the newest npm
+        run: npm install -g npm@latest
+
+      - name: Resolve the plugin version
+        id: plugin
+        run: |
+          version="$(node -p 'require("./plugins/dsh-session-agent-cat/package.json").version')"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          published="$(npm view "dsh-session-agent-cat@${version}" version 2>/dev/null || true)"
+          if [ "${published}" = "${version}" ]; then
+            echo "publish=false" >> "${GITHUB_OUTPUT}"
+            echo "dsh-session-agent-cat@${version} is already published; skipping."
+          else
+            echo "publish=true" >> "${GITHUB_OUTPUT}"
+            echo "dsh-session-agent-cat@${version} is new; publishing."
+          fi
+
+      - name: Publish the plugin bundle
+        if: steps.plugin.outputs.publish == 'true'
+        working-directory: plugins/dsh-session-agent-cat
+        run: npm publish --provenance --access public
+
   build_macos_release:
     name: Build macOS release bundle
     needs: prepare_release

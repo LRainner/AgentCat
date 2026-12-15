@@ -23,7 +23,7 @@ use std::{
 pub const PLUGIN_NAME: &str = "dsh-session-agent-cat";
 /// Plugin version this Agent Cat build installs and verifies. Keep it in sync
 /// with `plugins/dsh-session-agent-cat/package.json`; the npm release is
-/// published by `.github/workflows/publish-plugin.yml`.
+/// published by the Release workflow.
 pub const PLUGIN_VERSION: &str = "0.1.4";
 
 /// Marker the legacy installer inserted into a user patch layer.
