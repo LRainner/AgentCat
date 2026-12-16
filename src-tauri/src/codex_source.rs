@@ -1,4 +1,7 @@
-use crate::pet_manifest::PetDescriptor;
+use crate::{
+    pet_manifest::{self, PetDescriptor},
+    tr,
+};
 use image::ImageReader;
 use serde_json::Value;
 use std::{
@@ -80,8 +83,13 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
     if !archive.is_file() {
         return Ok(BuiltinPetScan::default());
     }
-    let metadata = fs::metadata(&archive)
-        .map_err(|error| format!("读取 {} 元数据失败：{error}", archive.display()))?;
+    let metadata = fs::metadata(&archive).map_err(|error| {
+        tr!(
+            "Failed to read metadata for {path}: {error}",
+            path = archive.display(),
+            error = error
+        )
+    })?;
     let modified = metadata
         .modified()
         .ok()
@@ -112,9 +120,6 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
         let Some((id, revision)) = asset_identity(file_name) else {
             continue;
         };
-        if !entry.path.starts_with("webview/assets/") {
-            continue;
-        }
         match newest_assets.get(&id) {
             Some((current, _)) if *current >= revision => {}
             _ => {
@@ -123,8 +128,13 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
         }
     }
 
-    let mut file = fs::File::open(&archive)
-        .map_err(|error| format!("打开 {} 失败：{error}", archive.display()))?;
+    let mut file = fs::File::open(&archive).map_err(|error| {
+        tr!(
+            "Failed to open {path}: {error}",
+            path = archive.display(),
+            error = error
+        )
+    })?;
     let mut result = BuiltinPetScan::default();
     for (id, (_, internal_path)) in newest_assets {
         let locator = asar_locator(&archive, &internal_path);
@@ -145,25 +155,38 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
         let (width, height) = match dimensions {
             Ok(value) => value,
             Err(error) => {
-                result
-                    .errors
-                    .push((locator, format!("读取内置 spritesheet 失败：{error}")));
+                result.errors.push((
+                    locator,
+                    tr!(
+                        "Failed to read the built-in spritesheet: {error}",
+                        error = error
+                    ),
+                ));
                 continue;
             }
         };
-        if width != 1536 || height != 2288 {
+        let version = pet_manifest::SPRITE_ROWS
+            .iter()
+            .find(|(_, rows)| pet_manifest::CELL_HEIGHT * rows == height)
+            .map(|(version, _)| *version)
+            .filter(|_| width == pet_manifest::CELL_WIDTH * 8);
+        let Some(version) = version else {
             result.errors.push((
                 locator,
-                format!("内置 spritesheet 为 {width}×{height}，v2 应为 1536×2288"),
+                tr!(
+                    "The built-in spritesheet is {width}×{height}; the expected sizes are 1536×1872, 1536×2288, or 1536×3536",
+                    width = width,
+                    height = height
+                ),
             ));
             continue;
-        }
+        };
         result.pets.push(PetDescriptor {
             key: format!("codex-builtin:{id}"),
             id: id.clone(),
             display_name: builtin_display_name(&id),
             description: None,
-            version: 2,
+            version,
             source: "codex-builtin".into(),
             manifest_path: format!("{}builtin/{id}/pet.json", asar_locator_prefix(&archive)),
             spritesheet_path: asar_locator(&archive, &internal_path),
@@ -184,9 +207,14 @@ pub fn read_asset_locator(locator: &str) -> Option<Result<Vec<u8>, String>> {
         let index = AsarIndex::open(&archive)?;
         let entry = index
             .entry(&internal_path)
-            .ok_or_else(|| format!("ASAR 中不存在 {internal_path}"))?;
-        let mut file = fs::File::open(&archive)
-            .map_err(|error| format!("打开 {} 失败：{error}", archive.display()))?;
+            .ok_or_else(|| tr!("{path} is not in the ASAR archive", path = &internal_path))?;
+        let mut file = fs::File::open(&archive).map_err(|error| {
+            tr!(
+                "Failed to open {path}: {error}",
+                path = archive.display(),
+                error = error
+            )
+        })?;
         index.read_entry(&mut file, entry)
     })())
 }
@@ -225,8 +253,13 @@ pub fn find_manifests(root: &Path, max_depth: usize, max_entries: usize) -> Vec<
 
 impl AsarIndex {
     fn open(path: &Path) -> Result<Self, String> {
-        let mut file = fs::File::open(path)
-            .map_err(|error| format!("打开 {} 失败：{error}", path.display()))?;
+        let mut file = fs::File::open(path).map_err(|error| {
+            tr!(
+                "Failed to open {path}: {error}",
+                path = path.display(),
+                error = error
+            )
+        })?;
         Self::read(&mut file)
     }
 
@@ -234,9 +267,9 @@ impl AsarIndex {
         let mut prefix = [0u8; 16];
         reader
             .read_exact(&mut prefix)
-            .map_err(|error| format!("ASAR header 不完整：{error}"))?;
+            .map_err(|error| tr!("Incomplete ASAR header: {error}", error = error))?;
         if u32::from_le_bytes(prefix[0..4].try_into().unwrap()) != 4 {
-            return Err("ASAR magic 无效".into());
+            return Err(tr!("Invalid ASAR magic"));
         }
         let header_size = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
         let json_size = u32::from_le_bytes(prefix[12..16].try_into().unwrap()) as usize;
@@ -245,16 +278,18 @@ impl AsarIndex {
             || header_size < json_size + 4
             || header_size > MAX_ASAR_HEADER_BYTES + 8
         {
-            return Err(format!(
-                "ASAR header 尺寸无效：header={header_size}, json={json_size}"
+            return Err(tr!(
+                "Invalid ASAR header size: header={header}, json={json}",
+                header = header_size,
+                json = json_size
             ));
         }
         let mut json = vec![0u8; json_size];
         reader
             .read_exact(&mut json)
-            .map_err(|error| format!("读取 ASAR 索引失败：{error}"))?;
+            .map_err(|error| tr!("Failed to read the ASAR index: {error}", error = error))?;
         let root: Value = serde_json::from_slice(&json)
-            .map_err(|error| format!("解析 ASAR 索引失败：{error}"))?;
+            .map_err(|error| tr!("Failed to parse the ASAR index: {error}", error = error))?;
         let mut entries = Vec::new();
         collect_asar_entries(&root, "", 0, &mut entries)?;
         Ok(Self {
@@ -273,19 +308,19 @@ impl AsarIndex {
         entry: &AsarEntry,
     ) -> Result<Vec<u8>, String> {
         if entry.size > MAX_ASAR_ASSET_BYTES {
-            return Err(format!("ASAR asset 超过 24 MiB：{}", entry.path));
+            return Err(tr!("ASAR asset exceeds 24 MiB: {path}", path = &entry.path));
         }
         let start = self
             .data_offset
             .checked_add(entry.offset)
-            .ok_or_else(|| "ASAR offset 溢出".to_string())?;
+            .ok_or_else(|| tr!("ASAR offset overflow"))?;
         reader
             .seek(SeekFrom::Start(start))
-            .map_err(|error| format!("定位 ASAR asset 失败：{error}"))?;
+            .map_err(|error| tr!("Failed to seek to the ASAR asset: {error}", error = error))?;
         let mut bytes = vec![0u8; entry.size as usize];
         reader
             .read_exact(&mut bytes)
-            .map_err(|error| format!("读取 ASAR asset 失败：{error}"))?;
+            .map_err(|error| tr!("Failed to read the ASAR asset: {error}", error = error))?;
         Ok(bytes)
     }
 }
@@ -297,7 +332,7 @@ fn collect_asar_entries(
     output: &mut Vec<AsarEntry>,
 ) -> Result<(), String> {
     if depth > 32 || output.len() > 100_000 {
-        return Err("ASAR 索引层级或条目数超限".into());
+        return Err(tr!("ASAR index depth or entry count limit exceeded"));
     }
     let Some(files) = node.get("files").and_then(Value::as_object) else {
         return Ok(());

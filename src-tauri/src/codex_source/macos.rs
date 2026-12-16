@@ -56,6 +56,7 @@ fn read_bundle_info(bundle: &Path) -> Option<BundleInfo> {
 mod tests {
     use super::*;
     use crate::codex_source::{builtin_pets, read_asset_locator};
+    use crate::pet_manifest::{sheet_height, CELL_WIDTH};
 
     #[test]
     fn scans_installed_chatgpt_bundle_when_available() {
@@ -71,13 +72,19 @@ mod tests {
         };
         let scan = builtin_pets(&bundle).expect("scan ChatGPT app.asar");
         assert!(scan.errors.is_empty(), "{:#?}", scan.errors);
+        if scan.pets.is_empty() {
+            // Recent ChatGPT builds (26.x) stopped shipping spritesheets inside
+            // app.asar, so an empty scan is the expected result there. The grid
+            // itself stays covered by the fixture tests in `pet_manifest` and the
+            // synthetic ASAR test in `codex_source`.
+            return;
+        }
         assert!(scan.pets.len() >= 9, "found {} pets", scan.pets.len());
         assert!(scan.pets.iter().any(|pet| pet.id == "codex"));
         assert!(scan.pets.iter().any(|pet| pet.id == "null-signal"));
-        assert!(scan
-            .pets
-            .iter()
-            .all(|pet| pet.version == 2 && pet.width == 1536 && pet.height == 2288));
+        assert!(scan.pets.iter().all(|pet| {
+            pet.width == CELL_WIDTH * 8 && sheet_height(pet.version) == Some(pet.height)
+        }));
         let bytes = read_asset_locator(&scan.pets[0].spritesheet_path)
             .expect("ASAR locator")
             .expect("read ASAR pet");

@@ -1,0 +1,5 @@
+{
+  "description": "Manifest shaped like the ones the ChatGPT desktop app writes",
+  "spriteVersionNumber": 1,
+  "spritesheetPath": "spritesheet.png"
+}

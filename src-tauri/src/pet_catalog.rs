@@ -1,6 +1,7 @@
 use crate::{
     codex_source, config,
     pet_manifest::{self, PetDescriptor},
+    tr,
 };
 use serde::Serialize;
 use std::{
@@ -22,6 +23,10 @@ pub struct CatalogResult {
     pub pets: Vec<PetDescriptor>,
     pub diagnostics: Vec<CatalogDiagnostic>,
     pub codex_bundles: Vec<CodexBundleSummary>,
+    /// Informational notes about the scan itself (for example a Codex build that
+    /// ships no spritesheets). They are not errors, so they stay out of
+    /// `diagnostics`, which counts resources that failed to load.
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +44,7 @@ pub fn scan(
     let mut candidates: Vec<(PathBuf, &str, &str)> = Vec::new();
     let mut pets = Vec::new();
     let mut diagnostics = Vec::new();
+    let mut notices = Vec::new();
     if let Some(resource_dir) = bundled_resource_dir {
         candidates.push((
             resource_dir
@@ -58,6 +64,14 @@ pub fn scan(
     for bundle in &bundles {
         match codex_source::builtin_pets(bundle) {
             Ok(scan) => {
+                if scan.pets.is_empty() && scan.errors.is_empty() {
+                    // A bundle without spritesheets is normal for recent ChatGPT
+                    // builds; say so instead of silently showing no built-in pets.
+                    notices.push(tr!(
+                        "Built-in pet scanning found no spritesheets under {path}",
+                        path = codex_source::archive_path(bundle).to_string_lossy()
+                    ));
+                }
                 pets.extend(scan.pets);
                 diagnostics.extend(scan.errors.into_iter().map(|(path, message)| {
                     CatalogDiagnostic {
@@ -127,6 +141,7 @@ pub fn scan(
     Ok(CatalogResult {
         pets,
         diagnostics,
+        notices,
         codex_bundles: bundles
             .into_iter()
             .map(|bundle| CodexBundleSummary {
@@ -186,15 +201,16 @@ mod tests {
             .to_string_lossy()
             .to_string()];
         let result = scan(&value, None).unwrap();
-        assert_eq!(result.pets.len(), 2);
-        assert_eq!(result.diagnostics.len(), 2);
+        assert!(result.notices.is_empty());
+        assert_eq!(result.pets.len(), 4);
+        assert_eq!(result.diagnostics.len(), 3);
         assert_eq!(
             result
                 .pets
                 .iter()
                 .map(|pet| pet.version)
                 .collect::<Vec<_>>(),
-            vec![1, 2]
+            vec![1, 1, 2, 3]
         );
     }
 

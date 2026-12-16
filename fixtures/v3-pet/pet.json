@@ -1,0 +1,7 @@
+{
+  "id": "fixture-cat-v3",
+  "displayName": "Fixture Cat v3",
+  "description": "Original deterministic v3 fixture for Agent Cat",
+  "spriteVersionNumber": 3,
+  "spritesheetPath": "spritesheet.png"
+}

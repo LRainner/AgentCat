@@ -22,3 +22,12 @@ export const ANIMATIONS: Record<AnimationName, AnimationDefinition> = {
 };
 
 export const LOOK_ANGLES = Array.from({ length: 16 }, (_, index) => index * 22.5);
+
+/** Grid rows of one spritesheet version: 9 animations, then v2 look rows, then v3 rows we do not drive yet. */
+export function spriteRows(version: number): number {
+  switch (version) {
+    case 2: return 11;
+    case 3: return 17;
+    default: return 9;
+  }
+}

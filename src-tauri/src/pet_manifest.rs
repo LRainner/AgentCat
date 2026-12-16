@@ -1,3 +1,4 @@
+use crate::tr;
 use image::ImageReader;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,14 +9,32 @@ use std::{
 pub const CELL_WIDTH: u32 = 192;
 pub const CELL_HEIGHT: u32 = 208;
 
+/// Grid rows per supported sprite version.
+///
+/// Codex/ChatGPT grew the sheet without moving the first nine animation rows:
+/// v1 is the nine animation rows, v2 appends two rows of look directions, and
+/// v3 keeps both while adding rows Agent Cat does not drive yet (it renders the
+/// shared animation rows and skips the rest).
+pub const SPRITE_ROWS: [(u8, u32); 3] = [(1, 9), (2, 11), (3, 17)];
+
+pub fn sheet_height(version: u8) -> Option<u32> {
+    SPRITE_ROWS
+        .iter()
+        .find(|(supported, _)| *supported == version)
+        .map(|(_, rows)| CELL_HEIGHT * rows)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PetManifest {
-    id: String,
-    display_name: String,
+    /// ChatGPT writes custom pets without an id and derives it from the folder
+    /// name, so both identity fields are optional here.
+    id: Option<String>,
+    display_name: Option<String>,
     description: Option<String>,
     sprite_version_number: Option<u8>,
-    spritesheet_path: String,
+    #[serde(default)]
+    spritesheet_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,37 +53,73 @@ pub struct PetDescriptor {
 }
 
 pub fn load(path: &Path, source: &str, key_prefix: &str) -> Result<PetDescriptor, String> {
-    let bytes = fs::read(path).map_err(|error| format!("读取 manifest 失败：{error}"))?;
+    let bytes = fs::read(path)
+        .map_err(|error| tr!("Failed to read the manifest: {error}", error = error))?;
     if bytes.len() > 256 * 1024 {
-        return Err("pet.json 超过 256 KiB".into());
+        return Err(tr!("pet.json exceeds 256 KiB"));
     }
-    let manifest: PetManifest =
-        serde_json::from_slice(&bytes).map_err(|error| format!("pet.json 无效：{error}"))?;
-    if manifest.id.trim().is_empty() || manifest.display_name.trim().is_empty() {
-        return Err("id 和 displayName 不能为空".into());
-    }
-    if manifest.id.len() > 128 || manifest.display_name.len() > 256 {
-        return Err("id 或 displayName 过长".into());
-    }
-    if manifest.description.as_ref().map(String::len).unwrap_or(0) > 4096
-        || manifest.spritesheet_path.len() > 4096
-    {
-        return Err("description 或 spritesheetPath 过长".into());
-    }
-    let version = manifest.sprite_version_number.unwrap_or(1);
-    if version != 1 && version != 2 {
-        return Err(format!("不支持 spriteVersionNumber={version}"));
-    }
+    let manifest: PetManifest = serde_json::from_slice(&bytes)
+        .map_err(|error| tr!("Invalid pet.json: {error}", error = error))?;
     let parent = path
         .parent()
-        .ok_or_else(|| "pet.json 没有父目录".to_string())?;
-    let relative = PathBuf::from(&manifest.spritesheet_path);
+        .ok_or_else(|| tr!("pet.json has no parent directory"))?;
+    let folder_name = parent
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| tr!("The pet directory has no usable name"))?;
+    let id = manifest
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(folder_name)
+        .to_string();
+    let display_name = manifest
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&id)
+        .to_string();
+    if id.is_empty() {
+        return Err(tr!("The pet id is empty"));
+    }
+    if display_name.is_empty() {
+        return Err(tr!("The pet display name is empty"));
+    }
+    if id.len() > 128 || display_name.len() > 256 {
+        return Err(tr!("The pet id or displayName is too long"));
+    }
+    let spritesheet_path = manifest
+        .spritesheet_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("spritesheet.webp")
+        .to_string();
+    if manifest.description.as_ref().map(String::len).unwrap_or(0) > 4096
+        || spritesheet_path.len() > 4096
+    {
+        return Err(tr!("description or spritesheetPath is too long"));
+    }
+    let version = manifest.sprite_version_number.unwrap_or(1);
+    let Some(expected_height) = sheet_height(version) else {
+        return Err(tr!(
+            "Unsupported spriteVersionNumber={version}",
+            version = version
+        ));
+    };
+    let relative = PathBuf::from(&spritesheet_path);
     if relative.is_absolute()
         || relative
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
     {
-        return Err("spritesheetPath 必须是宠物目录内的相对路径".into());
+        return Err(tr!(
+            "spritesheetPath must be a relative path inside the pet directory"
+        ));
     }
     let spritesheet = parent.join(relative);
     let extension = spritesheet
@@ -73,18 +128,23 @@ pub fn load(path: &Path, source: &str, key_prefix: &str) -> Result<PetDescriptor
         .unwrap_or_default()
         .to_ascii_lowercase();
     if extension != "png" && extension != "webp" {
-        return Err("spritesheet 只支持 PNG 或 WebP".into());
+        return Err(tr!("spritesheet must be a PNG or WebP file"));
     }
     let reader = ImageReader::open(&spritesheet)
-        .map_err(|error| format!("打开 spritesheet 失败：{error}"))?;
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|error| format!("读取 spritesheet 尺寸失败：{error}"))?;
-    let expected_height = CELL_HEIGHT * if version == 2 { 11 } else { 9 };
+        .map_err(|error| tr!("Failed to open the spritesheet: {error}", error = error))?;
+    let (width, height) = reader.into_dimensions().map_err(|error| {
+        tr!(
+            "Failed to read the spritesheet size: {error}",
+            error = error
+        )
+    })?;
     if width != CELL_WIDTH * 8 || height != expected_height {
-        return Err(format!(
-            "spritesheet 为 {width}×{height}，{version} 版应为 {}×{expected_height}",
-            CELL_WIDTH * 8
+        return Err(tr!(
+            "The spritesheet is {width}×{height}; version {version} must be 1536×{expected}",
+            width = width,
+            height = height,
+            version = version,
+            expected = expected_height
         ));
     }
     let manifest_path = canonical_string(path);
@@ -92,12 +152,12 @@ pub fn load(path: &Path, source: &str, key_prefix: &str) -> Result<PetDescriptor
     let key = if source == "user-folder" {
         format!("user-folder:{manifest_path}")
     } else {
-        format!("{key_prefix}:{}", manifest.id)
+        format!("{key_prefix}:{id}")
     };
     Ok(PetDescriptor {
         key,
-        id: manifest.id,
-        display_name: manifest.display_name,
+        id,
+        display_name,
         description: manifest.description,
         version,
         source: source.to_string(),
@@ -118,6 +178,7 @@ fn canonical_string(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Lang};
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -126,11 +187,20 @@ mod tests {
             .join("pet.json")
     }
 
+    fn use_english() {
+        i18n::set_language(Lang::En);
+    }
+
     #[test]
     fn constants_match_codex_grid() {
         assert_eq!(CELL_WIDTH * 8, 1536);
         assert_eq!(CELL_HEIGHT * 9, 1872);
         assert_eq!(CELL_HEIGHT * 11, 2288);
+        assert_eq!(CELL_HEIGHT * 17, 3536);
+        assert_eq!(sheet_height(1), Some(1872));
+        assert_eq!(sheet_height(2), Some(2288));
+        assert_eq!(sheet_height(3), Some(3536));
+        assert_eq!(sheet_height(4), None);
     }
 
     #[test]
@@ -149,20 +219,54 @@ mod tests {
     }
 
     #[test]
+    fn loads_v3_grid() {
+        let pet = load(&fixture("v3-pet"), "user-folder", "user-folder").unwrap();
+        assert_eq!(pet.version, 3);
+        assert_eq!((pet.width, pet.height), (1536, 3536));
+    }
+
+    #[test]
+    fn derives_identity_from_the_folder_like_chatgpt_does() {
+        let pet = load(
+            &fixture("chatgpt-style-pet"),
+            "codex-custom",
+            "codex-custom",
+        )
+        .unwrap();
+        assert_eq!(pet.id, "chatgpt-style-pet");
+        assert_eq!(pet.display_name, "chatgpt-style-pet");
+        assert_eq!(pet.key, "codex-custom:chatgpt-style-pet");
+    }
+
+    #[test]
     fn rejects_unsupported_version_and_path_traversal() {
+        use_english();
         assert!(load(
             &fixture("invalid-pets/unsupported-version"),
             "user-folder",
             "user-folder"
         )
         .unwrap_err()
-        .contains("spriteVersionNumber=3"));
+        .contains("spriteVersionNumber=9"));
         assert!(load(
             &fixture("invalid-pets/path-traversal"),
             "user-folder",
             "user-folder"
         )
         .unwrap_err()
-        .contains("相对路径"));
+        .contains("relative path"));
+    }
+
+    #[test]
+    fn rejects_a_sheet_that_does_not_match_its_version() {
+        use_english();
+        let error = load(
+            &fixture("invalid-pets/sheet-size-mismatch"),
+            "user-folder",
+            "user-folder",
+        )
+        .unwrap_err();
+        assert!(error.contains("1536×1872"), "{error}");
+        assert!(error.contains("3536"), "{error}");
     }
 }

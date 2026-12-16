@@ -5,6 +5,7 @@ mod dsh_profile;
 mod hook_installer;
 mod hook_server;
 mod hook_verification;
+mod i18n;
 mod pet_catalog;
 mod pet_manifest;
 mod platform;
@@ -110,6 +111,22 @@ struct SpriteInspection {
     transparent: bool,
 }
 
+/// The renderer resolves `system` through `navigator.language` and pushes the
+/// result here, so backend messages match the UI language.
+#[tauri::command]
+fn set_ui_language(language: String) {
+    i18n::set_language(i18n::parse(&language));
+}
+
+fn apply_language_preference(preference: config::LanguagePreference) {
+    match preference {
+        config::LanguagePreference::En => i18n::set_language(i18n::Lang::En),
+        config::LanguagePreference::Cn => i18n::set_language(i18n::Lang::Cn),
+        // `system` is resolved by the renderer; keep the current language.
+        config::LanguagePreference::System => {}
+    }
+}
+
 #[tauri::command]
 fn get_config() -> Result<AppConfig, String> {
     config::load()
@@ -119,6 +136,7 @@ fn get_config() -> Result<AppConfig, String> {
 fn save_config(app: tauri::AppHandle, mut value: AppConfig) -> Result<(), String> {
     capture_main_position(&app, &mut value.window)?;
     config::save(&value)?;
+    apply_language_preference(value.language);
     hook_server::sync_transcript_observers(
         value.codex.hooks_enabled,
         value.claude_code.hooks_enabled,
@@ -156,32 +174,39 @@ fn read_sprite_payload(path: &str) -> Result<(&'static str, Vec<u8>), String> {
     let mime = match extension.as_str() {
         "png" => "image/png",
         "webp" => "image/webp",
-        _ => return Err("只允许读取 PNG 或 WebP spritesheet".into()),
+        _ => return Err(tr!("Only PNG or WebP spritesheets can be read")),
     };
     if let Some(result) = codex_source::read_asset_locator(path) {
         return result.map(|bytes| (mime, bytes));
     }
     let file = PathBuf::from(path);
-    let metadata = fs::metadata(&file).map_err(|error| format!("读取 {path} 失败：{error}"))?;
+    let metadata = fs::metadata(&file)
+        .map_err(|error| tr!("Failed to read {path}: {error}", path = path, error = error))?;
     if !metadata.is_file() || metadata.len() > 24 * 1024 * 1024 {
-        return Err("spritesheet 不存在或超过 24 MiB".into());
+        return Err(tr!("The spritesheet is missing or larger than 24 MiB"));
     }
-    let bytes = fs::read(&file).map_err(|error| format!("读取 {path} 失败：{error}"))?;
+    let bytes = fs::read(&file)
+        .map_err(|error| tr!("Failed to read {path}: {error}", path = path, error = error))?;
     Ok((mime, bytes))
 }
 
 #[tauri::command]
 fn inspect_sprite(path: String, version: u8) -> Result<SpriteInspection, String> {
-    if version != 1 && version != 2 {
-        return Err("version 必须是 1 或 2".into());
-    }
+    let Some(expected_height) = pet_manifest::sheet_height(version) else {
+        return Err(tr!("version must be 1, 2, or 3"));
+    };
     let (_, bytes) = read_sprite_payload(&path)?;
     let image = image::load_from_memory(&bytes)
-        .map_err(|error| format!("解码 {path} 失败：{error}"))?
+        .map_err(|error| {
+            tr!(
+                "Failed to decode {path}: {error}",
+                path = &path,
+                error = error
+            )
+        })?
         .to_rgba8();
-    let expected_height = if version == 2 { 2288 } else { 1872 };
-    if image.width() != 1536 || image.height() != expected_height {
-        return Err("spritesheet 尺寸与版本不一致".into());
+    if image.width() != pet_manifest::CELL_WIDTH * 8 || image.height() != expected_height {
+        return Err(tr!("The spritesheet size does not match its version"));
     }
     let used_frames = [6u32, 8, 8, 4, 5, 8, 6, 6, 6];
     let mut non_transparent_pixels = 0u64;
@@ -211,7 +236,7 @@ fn inspect_sprite(path: String, version: u8) -> Result<SpriteInspection, String>
 fn pointer_snapshot(app: tauri::AppHandle) -> Result<PointerSnapshot, String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     let cursor = app.cursor_position().map_err(|error| error.to_string())?;
     let position = window.outer_position().map_err(|error| error.to_string())?;
     let size = window.outer_size().map_err(|error| error.to_string())?;
@@ -249,7 +274,7 @@ fn apply_config_preview(app: tauri::AppHandle, value: AppConfig) -> Result<(), S
 fn apply_main_window_settings(app: &tauri::AppHandle, value: &WindowConfig) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     window
         .set_always_on_top(value.always_on_top)
         .map_err(|error| error.to_string())?;
@@ -268,7 +293,7 @@ fn apply_main_window_settings(app: &tauri::AppHandle, value: &WindowConfig) -> R
 fn capture_main_position(app: &tauri::AppHandle, value: &mut WindowConfig) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     let position = window.outer_position().map_err(|error| error.to_string())?;
     value.x = Some(position.x);
     value.y = Some(position.y);
@@ -304,7 +329,7 @@ fn sync_status_window(app: tauri::AppHandle, content_height: Option<f64>) -> Res
     if !must_stay_hidden {
         let status = app
             .get_webview_window("status")
-            .ok_or_else(|| "状态窗口不存在".to_string())?;
+            .ok_or_else(|| tr!("The status window does not exist"))?;
         platform::reveal_window(&status)?;
     }
     Ok(must_stay_hidden)
@@ -317,7 +342,7 @@ fn sync_status_window_with_config(
 ) -> Result<bool, String> {
     let status = app
         .get_webview_window("status")
-        .ok_or_else(|| "状态窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The status window does not exist"))?;
     status
         .set_always_on_top(value.window.always_on_top)
         .map_err(|error| error.to_string())?;
@@ -345,14 +370,14 @@ fn sync_status_window_with_config(
 
     let main = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     let main_position = main.outer_position().map_err(|error| error.to_string())?;
     let main_size = main.outer_size().map_err(|error| error.to_string())?;
     let monitor = main
         .current_monitor()
         .map_err(|error| error.to_string())?
         .or(main.primary_monitor().map_err(|error| error.to_string())?)
-        .ok_or_else(|| "找不到显示器".to_string())?;
+        .ok_or_else(|| tr!("No display was found"))?;
     let monitor_position = monitor.position();
     let monitor_size = monitor.size();
     let gap = (8.0 * main.scale_factor().unwrap_or(1.0)).round() as i32;
@@ -434,7 +459,7 @@ fn toggle_window_setting(app: &tauri::AppHandle, id: &str) -> Result<(), String>
         "always-on-top" => value.window.always_on_top = !value.window.always_on_top,
         "mouse-passthrough" => value.window.mouse_passthrough = !value.window.mouse_passthrough,
         "lock-position" => value.window.lock_position = !value.window.lock_position,
-        _ => return Err("未知菜单设置".into()),
+        _ => return Err(tr!("Unknown menu setting")),
     }
     config::save(&value)?;
     apply_window_settings(app.clone(), value.window)?;
@@ -449,7 +474,7 @@ fn show_main_window(app: &tauri::AppHandle) -> Result<(), String> {
 
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())
@@ -462,7 +487,7 @@ fn show_main_window(app: &tauri::AppHandle) -> Result<(), String> {
 fn restore_main_window(app: &tauri::AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     window.unminimize().map_err(|error| error.to_string())?;
     platform::reveal_window(&window)
 }
@@ -470,13 +495,13 @@ fn restore_main_window(app: &tauri::AppHandle) -> Result<(), String> {
 fn toggle_main_window(app: &tauri::AppHandle) -> Result<(), String> {
     let should_show = app
         .try_state::<TrayMenuState>()
-        .ok_or_else(|| "菜单状态不存在".to_string())?
+        .ok_or_else(|| tr!("Menu state is not available"))?
         .show_pet
         .is_checked()
         .map_err(|error| error.to_string())?;
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     // A manual tray action always ends the fullscreen override, so leaving
     // fullscreen later never contradicts what the user just chose.
     let (was_hidden_by_fullscreen, fullscreen) = app
@@ -581,7 +606,7 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
 fn save_main_position(app: tauri::AppHandle) -> Result<AppConfig, String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     let position = window.outer_position().map_err(|error| error.to_string())?;
     let mut value = config::load()?;
     value.window.x = Some(position.x);
@@ -594,14 +619,14 @@ fn save_main_position(app: tauri::AppHandle) -> Result<AppConfig, String> {
 fn reset_main_position(app: tauri::AppHandle) -> Result<AppConfig, String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     let monitor = window
         .current_monitor()
         .map_err(|error| error.to_string())?
         .or(window
             .primary_monitor()
             .map_err(|error| error.to_string())?)
-        .ok_or_else(|| "找不到显示器".to_string())?;
+        .ok_or_else(|| tr!("No display was found"))?;
     let monitor_position = monitor.position();
     let monitor_size = monitor.size();
     let window_size = window.outer_size().map_err(|error| error.to_string())?;
@@ -642,7 +667,7 @@ fn safe_position(
         .primary_monitor()
         .map_err(|error| error.to_string())?
         .or_else(|| monitors.into_iter().next())
-        .ok_or_else(|| "找不到显示器".to_string())?;
+        .ok_or_else(|| tr!("No display was found"))?;
     let position = monitor.position();
     let size = monitor.size();
     Ok(PhysicalPosition::new(
@@ -686,8 +711,13 @@ fn pet_directory_info() -> Result<PetDirectoryInfo, String> {
 #[tauri::command]
 fn reveal_pet_directory() -> Result<(), String> {
     let value = default_pet_directory(&config::home_dir()?);
-    fs::create_dir_all(&value)
-        .map_err(|error| format!("创建 {} 失败：{error}", value.display()))?;
+    fs::create_dir_all(&value).map_err(|error| {
+        tr!(
+            "Failed to create {path}: {error}",
+            path = value.display(),
+            error = error
+        )
+    })?;
     platform::reveal_in_file_manager(&value)
 }
 
@@ -778,7 +808,7 @@ fn show_aux_window(app: &tauri::AppHandle, kind: &str) -> Result<(), String> {
             980.0,
             780.0,
         ),
-        _ => return Err("未知窗口".into()),
+        _ => return Err(tr!("Unknown window")),
     };
     let window = if let Some(window) = app.get_webview_window(label) {
         window
@@ -797,14 +827,15 @@ fn show_aux_window(app: &tauri::AppHandle, kind: &str) -> Result<(), String> {
 }
 
 fn setup_tray(app: &tauri::App, value: &AppConfig) -> Result<(), String> {
-    let show_pet = CheckMenuItem::with_id(app, "show-pet", "显示宠物", true, true, None::<&str>)
-        .map_err(|error| error.to_string())?;
-    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)
+    let show_pet =
+        CheckMenuItem::with_id(app, "show-pet", tr!("Show Pet"), true, true, None::<&str>)
+            .map_err(|error| error.to_string())?;
+    let settings = MenuItem::with_id(app, "settings", tr!("Settings…"), true, None::<&str>)
         .map_err(|error| error.to_string())?;
     let always_on_top = CheckMenuItem::with_id(
         app,
         "always-on-top",
-        "始终置顶",
+        tr!("Always on top"),
         true,
         value.window.always_on_top,
         None::<&str>,
@@ -813,7 +844,7 @@ fn setup_tray(app: &tauri::App, value: &AppConfig) -> Result<(), String> {
     let mouse_passthrough = CheckMenuItem::with_id(
         app,
         "mouse-passthrough",
-        "鼠标穿透",
+        tr!("Mouse passthrough"),
         true,
         value.window.mouse_passthrough,
         None::<&str>,
@@ -822,7 +853,7 @@ fn setup_tray(app: &tauri::App, value: &AppConfig) -> Result<(), String> {
     let lock_position = CheckMenuItem::with_id(
         app,
         "lock-position",
-        "锁定位置",
+        tr!("Lock position"),
         true,
         value.window.lock_position,
         None::<&str>,
@@ -831,13 +862,13 @@ fn setup_tray(app: &tauri::App, value: &AppConfig) -> Result<(), String> {
     let launch_at_login = CheckMenuItem::with_id(
         app,
         "launch-at-login",
-        "登录时启动",
+        tr!("Launch at login"),
         true,
         app.autolaunch().is_enabled().unwrap_or(false),
         None::<&str>,
     )
     .map_err(|error| error.to_string())?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Agent Cat", true, None::<&str>)
+    let quit = MenuItem::with_id(app, "quit", tr!("Quit Agent Cat"), true, None::<&str>)
         .map_err(|error| error.to_string())?;
     let separator_one = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
     let separator_two = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
@@ -896,7 +927,7 @@ fn setup_tray(app: &tauri::App, value: &AppConfig) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let rgba = image::load_from_memory(include_bytes!("../icons/menu-bar-iconTemplate.png"))
-            .map_err(|error| format!("加载菜单栏图标失败：{error}"))?
+            .map_err(|error| tr!("Failed to load the menu bar icon: {error}", error = error))?
             .to_rgba8();
         let (width, height) = rgba.dimensions();
         let icon = tauri::image::Image::new_owned(rgba.into_raw(), width, height);
@@ -955,6 +986,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            set_ui_language,
             scan_pets,
             load_sprite_data_url,
             inspect_sprite,
@@ -988,6 +1020,7 @@ pub fn run() {
                 return Ok(());
             }
             let value = config::load().map_err(std::io::Error::other)?;
+            apply_language_preference(value.language);
             setup_tray(app, &value).map_err(std::io::Error::other)?;
             app.manage(FullscreenHideState::default());
             {
