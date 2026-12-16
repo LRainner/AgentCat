@@ -18,7 +18,9 @@ dsh plugin --profile <name> add dsh-session-agent-cat@0.1.5
 
 ## 兼容性
 
-包内声明的 `engines.dsh` 覆盖 DeepSeek Harness 0.1、0.2，以及从 `0.3.0-rc.2` 起、低于 `1.0.0` 的所有版本，DSH 的小版本升级不会再让安装被引擎检查拒绝。桥接只依赖公开的 `session/event` 与 `session/disposed` 接口；如果将来 DSH 改掉这两个接口，Agent Cat 的「设置 → 智能体」卡片会显示「未连接」，而不是继续展示过期状态。
+包内声明的 `engines.dsh` 覆盖 DeepSeek Harness 0.1、0.2，以及从 `0.3.0-rc.2` 起、低于 `1.0.0` 的所有版本。DSH 校验该范围时开启了预发布支持（`@deepseek-ai/dsh-app-boot` 中的 `semver.satisfies(runtime, range, { includePrerelease: true })`），因此 `0.4.0-rc.1` 这类未来的预发布小版本也能直接安装，无需再改元数据。
+
+桥接只依赖公开的 `session/event` 与 `session/disposed` 接口。如果将来 DSH 不再发送这两个事件，Agent Cat 的「设置 → 智能体」卡片会保留此前验证过的「已连接」状态，只有「最后事件」时间会过期；更新插件后重新连接即可重新验证。
 
 ## 事件映射
 

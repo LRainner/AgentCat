@@ -31,11 +31,15 @@ macOS, `%APPDATA%\io.github.agent-cat\agent-cat.endpoint` on Windows).
 ## Compatibility
 
 The package declares an `engines.dsh` range covering DeepSeek Harness 0.1, 0.2,
-and everything from `0.3.0-rc.2` up to (but excluding) `1.0.0`, so a DSH minor
-release no longer rejects the install. The bridge only relies on the public
-`session/event` and `session/disposed` seams; if a future DSH release changes
-those, Agent Cat's Settings → Agents card reports "Not connected" instead of
-silently showing stale state.
+and every release from `0.3.0-rc.2` up to (but excluding) `1.0.0`. DSH evaluates
+that range with prereleases included (`semver.satisfies(runtime, range, {
+includePrerelease: true })` in `@deepseek-ai/dsh-app-boot`), so a future
+prerelease minor such as `0.4.0-rc.1` is accepted without another metadata change.
+
+The bridge relies on the public `session/event` and `session/disposed` seams. If
+a future DSH release stops emitting them, the Agents card keeps the "Connected"
+state it verified earlier and only the last-event line goes stale; reconnect the
+integration after updating the plugin if you want to re-verify it.
 
 ## Event mapping
 

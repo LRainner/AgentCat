@@ -19,6 +19,7 @@ import {
   type UpdateDownloadProgress,
 } from "./update-progress";
 import { AGENT_EVENT_CHANNEL, agentDisplayName, type RawAgentEvent } from "./agents";
+import { spriteRows } from "./animation-table";
 import {
   getLanguage,
   localeTag,
@@ -615,7 +616,7 @@ async function petCard(pet: PetDescriptor): Promise<HTMLElement> {
     }
     const image = await request;
     preview.style.backgroundImage = `url("${image}")`;
-    preview.style.backgroundSize = `384px ${pet.version === 2 ? 572 : 468}px`;
+    preview.style.backgroundSize = `384px ${52 * spriteRows(pet.version)}px`;
   } catch {
     previewImageCache.delete(pet.spritesheetPath);
     preview.textContent = "?";

@@ -158,8 +158,6 @@ const ENTRIES: &[Entry] = &[
     Entry { key: "Failed to read the manifest: {error}", cn: "读取 manifest 失败：{error}" },
     Entry { key: "pet.json exceeds 256 KiB", cn: "pet.json 超过 256 KiB" },
     Entry { key: "Invalid pet.json: {error}", cn: "pet.json 无效：{error}" },
-    Entry { key: "The pet id is empty", cn: "宠物 id 不能为空" },
-    Entry { key: "The pet display name is empty", cn: "宠物 displayName 不能为空" },
     Entry { key: "The pet id or displayName is too long", cn: "id 或 displayName 过长" },
     Entry { key: "description or spritesheetPath is too long", cn: "description 或 spritesheetPath 过长" },
     Entry { key: "Unsupported spriteVersionNumber={version}", cn: "不支持 spriteVersionNumber={version}" },
@@ -203,10 +201,21 @@ const ENTRIES: &[Entry] = &[
     Entry { key: "Failed to write {path}: {error}. Close the program that holds the file and try again", cn: "写入 {path} 失败：{error}。请关闭占用该文件的程序后重试" },
 ];
 
-/// Look up one message. A key missing from the table is returned unchanged, which
-/// keeps the English build readable even if a translation is forgotten.
-pub fn t(key: &'static str) -> &'static str {
-    if language() == Lang::En {
+/// Stable tag for caches that store rendered text, so a language switch cannot
+/// resurface messages translated for the previous language.
+pub fn language_tag() -> &'static str {
+    match language() {
+        Lang::En => "en",
+        Lang::Cn => "cn",
+    }
+}
+
+/// Look up one message in an explicit language.
+///
+/// Tests call this instead of mutating the process-wide language, which would
+/// race with every other test that renders a message.
+pub fn t_in(lang: Lang, key: &'static str) -> &'static str {
+    if lang == Lang::En {
         return key;
     }
     ENTRIES
@@ -216,9 +225,16 @@ pub fn t(key: &'static str) -> &'static str {
         .unwrap_or(key)
 }
 
-/// Look up one message and substitute `{name}` placeholders.
-pub fn tr(key: &'static str, parameters: &[(&str, String)]) -> String {
-    let template = t(key);
+/// Look up one message in the active language. A key missing from the table is
+/// returned unchanged, which keeps the English build readable even if a
+/// translation is forgotten.
+pub fn t(key: &'static str) -> &'static str {
+    t_in(language(), key)
+}
+
+/// Substitute `{name}` placeholders in one message.
+pub fn tr_in(lang: Lang, key: &'static str, parameters: &[(&str, String)]) -> String {
+    let template = t_in(lang, key);
     if parameters.is_empty() {
         return template.to_string();
     }
@@ -245,32 +261,25 @@ pub fn tr(key: &'static str, parameters: &[(&str, String)]) -> String {
     output
 }
 
+/// Look up one message in the active language and substitute `{name}`
+/// placeholders.
+pub fn tr(key: &'static str, parameters: &[(&str, String)]) -> String {
+    tr_in(language(), key, parameters)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct Reset;
-
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            set_language(Lang::En);
-        }
-    }
-
-    fn with_language(lang: Lang) -> Reset {
-        set_language(lang);
-        Reset
-    }
-
     #[test]
     fn english_returns_the_key_itself() {
-        let _guard = with_language(Lang::En);
         assert_eq!(
-            t("The pet window does not exist"),
+            t_in(Lang::En, "The pet window does not exist"),
             "The pet window does not exist"
         );
         assert_eq!(
-            tr(
+            tr_in(
+                Lang::En,
                 "Failed to read {path}: {error}",
                 &[("path", "/tmp/x".into()), ("error", "denied".into())]
             ),
@@ -280,10 +289,13 @@ mod tests {
 
     #[test]
     fn chinese_uses_the_table_and_keeps_placeholders() {
-        let _guard = with_language(Lang::Cn);
-        assert_eq!(t("The pet window does not exist"), "宠物窗口不存在");
         assert_eq!(
-            tr(
+            t_in(Lang::Cn, "The pet window does not exist"),
+            "宠物窗口不存在"
+        );
+        assert_eq!(
+            tr_in(
+                Lang::Cn,
                 "Failed to read {path}: {error}",
                 &[("path", "/tmp/x".into()), ("error", "被拒绝".into())]
             ),
@@ -293,18 +305,16 @@ mod tests {
 
     #[test]
     fn unknown_keys_fall_back_to_the_english_sentence() {
-        let _guard = with_language(Lang::Cn);
         assert_eq!(
-            t("Some message nobody translated"),
+            t_in(Lang::Cn, "Some message nobody translated"),
             "Some message nobody translated"
         );
     }
 
     #[test]
     fn missing_parameters_keep_their_placeholder() {
-        let _guard = with_language(Lang::En);
         assert_eq!(
-            tr("Failed to read {path}: {error}", &[]),
+            tr_in(Lang::En, "Failed to read {path}: {error}", &[]),
             "Failed to read {path}: {error}"
         );
     }
@@ -315,5 +325,14 @@ mod tests {
         assert_eq!(parse("zh-CN"), Lang::Cn);
         assert_eq!(parse("en"), Lang::En);
         assert_eq!(parse(""), Lang::En);
+    }
+
+    #[test]
+    fn the_process_starts_in_english_and_only_changes_on_request() {
+        // Never flips to `Cn` here: other tests render messages through the
+        // process-wide language and assert English text.
+        assert_eq!(language(), Lang::En);
+        set_language(Lang::En);
+        assert_eq!(language_tag(), "en");
     }
 }

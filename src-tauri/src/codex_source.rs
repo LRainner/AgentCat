@@ -96,11 +96,15 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
         .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|value| value.as_nanos())
         .unwrap_or_default();
+    // Messages inside the scan result are already translated, so the language is
+    // part of the key: otherwise a language switch would keep serving the
+    // diagnostics rendered for the previous one.
     let cache_key = format!(
-        "{}:{}:{}:{modified}",
+        "{}:{}:{}:{modified}:{}",
         archive.display(),
         bundle.version.as_deref().unwrap_or("unknown"),
-        metadata.len()
+        metadata.len(),
+        crate::i18n::language_tag()
     );
     let cache = BUILTIN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(values) = cache.lock() {
@@ -460,6 +464,59 @@ mod tests {
             .entry("webview/assets/codex-spritesheet-v2-test.webp")
             .unwrap();
         assert_eq!(index.read_entry(&mut cursor, entry).unwrap(), b"RIFF");
+    }
+
+    /// End-to-end scan of a synthetic bundle, so the asset discovery rules stay
+    /// covered even when the locally installed ChatGPT ships no spritesheets.
+    /// The sheet lives outside `webview/assets` on purpose: the scan must not
+    /// depend on that directory name any more.
+    #[test]
+    fn builtin_scan_reads_a_sheet_outside_the_webview_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "agent-cat-builtin-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app = root.join("ChatGPT.app");
+        let resources = app.join("Contents").join("Resources");
+        fs::create_dir_all(&resources).unwrap();
+
+        let payload: &[u8] = include_bytes!("../../fixtures/v2-pet/spritesheet.png");
+        let json = format!(
+            r#"{{"files":{{"assets":{{"files":{{"codex-spritesheet-v2-fixture.png":{{"size":{},"offset":"0"}}}}}}}}}}"#,
+            payload.len()
+        );
+        let aligned = json.len().div_ceil(4) * 4;
+        let mut archive = Vec::new();
+        archive.extend_from_slice(&4u32.to_le_bytes());
+        archive.extend_from_slice(&((aligned + 8) as u32).to_le_bytes());
+        archive.extend_from_slice(&((aligned + 4) as u32).to_le_bytes());
+        archive.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        archive.extend_from_slice(json.as_bytes());
+        archive.resize(16 + aligned, 0);
+        archive.extend_from_slice(payload);
+        fs::write(resources.join("app.asar"), &archive).unwrap();
+
+        let bundle = CodexBundle {
+            path: app,
+            version: Some("fixture".into()),
+        };
+        let scan = builtin_pets(&bundle).expect("scan the synthetic bundle");
+        assert!(scan.errors.is_empty(), "{:#?}", scan.errors);
+        assert_eq!(scan.pets.len(), 1);
+        let pet = &scan.pets[0];
+        assert_eq!(pet.id, "codex");
+        assert_eq!(pet.version, 2);
+        assert_eq!((pet.width, pet.height), (1536, 2288));
+        let bytes = read_asset_locator(&pet.spritesheet_path)
+            .expect("ASAR locator")
+            .expect("read ASAR pet");
+        assert_eq!(bytes, payload);
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

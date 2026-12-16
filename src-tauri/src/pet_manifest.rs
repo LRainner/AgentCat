@@ -63,19 +63,8 @@ pub fn load(path: &Path, source: &str, key_prefix: &str) -> Result<PetDescriptor
     let parent = path
         .parent()
         .ok_or_else(|| tr!("pet.json has no parent directory"))?;
-    let folder_name = parent
-        .file_name()
-        .and_then(|value| value.to_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    let id = resolve_id(manifest.id.as_deref(), parent)
         .ok_or_else(|| tr!("The pet directory has no usable name"))?;
-    let id = manifest
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(folder_name)
-        .to_string();
     let display_name = manifest
         .display_name
         .as_deref()
@@ -83,12 +72,6 @@ pub fn load(path: &Path, source: &str, key_prefix: &str) -> Result<PetDescriptor
         .filter(|value| !value.is_empty())
         .unwrap_or(&id)
         .to_string();
-    if id.is_empty() {
-        return Err(tr!("The pet id is empty"));
-    }
-    if display_name.is_empty() {
-        return Err(tr!("The pet display name is empty"));
-    }
     if id.len() > 128 || display_name.len() > 256 {
         return Err(tr!("The pet id or displayName is too long"));
     }
@@ -168,6 +151,26 @@ pub fn load(path: &Path, source: &str, key_prefix: &str) -> Result<PetDescriptor
     })
 }
 
+/// Resolve the pet id from the manifest, falling back to the folder name.
+///
+/// The folder name is only needed when the manifest omits `id`: a `pet.json`
+/// placed directly in a filesystem root has no folder name but is still fully
+/// identified by its own manifest.
+fn resolve_id(explicit: Option<&str>, parent: &Path) -> Option<String> {
+    explicit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            parent
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+}
+
 fn canonical_string(path: &Path) -> String {
     fs::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
@@ -178,17 +181,12 @@ fn canonical_string(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::{self, Lang};
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../fixtures")
             .join(name)
             .join("pet.json")
-    }
-
-    fn use_english() {
-        i18n::set_language(Lang::En);
     }
 
     #[test]
@@ -239,8 +237,28 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_keeps_its_explicit_id_even_without_a_folder_name() {
+        // The parent of a `pet.json` sitting in a filesystem root has no file
+        // name, so the manifest has to be enough on its own.
+        let root = if cfg!(windows) {
+            Path::new("D:\\")
+        } else {
+            Path::new("/")
+        };
+        assert_eq!(
+            resolve_id(Some("explicit-pet"), root).as_deref(),
+            Some("explicit-pet")
+        );
+        assert_eq!(resolve_id(Some("   "), root), None);
+        assert_eq!(resolve_id(None, root), None);
+        assert_eq!(
+            resolve_id(None, Path::new("/tmp/some-pet")).as_deref(),
+            Some("some-pet")
+        );
+    }
+
+    #[test]
     fn rejects_unsupported_version_and_path_traversal() {
-        use_english();
         assert!(load(
             &fixture("invalid-pets/unsupported-version"),
             "user-folder",
@@ -259,7 +277,6 @@ mod tests {
 
     #[test]
     fn rejects_a_sheet_that_does_not_match_its_version() {
-        use_english();
         let error = load(
             &fixture("invalid-pets/sheet-size-mismatch"),
             "user-folder",
