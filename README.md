@@ -76,7 +76,10 @@ The current renderer supports the Codex-compatible sprite layout:
 - Cell size: `192 × 208`
 - v1 sheet: `8 × 9` cells (`1536 × 1872`)
 - v2 sheet: `8 × 11` cells (`1536 × 2288`)
-- `spriteVersionNumber` may be `1` or `2`; omitting it selects v1
+- v3 sheet: `8 × 17` cells (`1536 × 3536`)
+- `spriteVersionNumber` may be `1`, `2`, or `3`; omitting it selects v1
+- `id` and `displayName` are optional: when absent, the folder name is used, which is how the ChatGPT desktop app writes its own packs
+- v3 sheets animate through the same first nine rows; the extra rows are not driven yet, so a v3 pet plays its animations but does not follow the pointer
 
 Place custom packs in `~/.codex/pets` or add another directory from Settings.
 

@@ -5,7 +5,7 @@ export type PetDescriptor = {
   id: string;
   displayName: string;
   description?: string;
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   source: PetSource;
   manifestPath: string;
   spritesheetPath: string;
@@ -18,6 +18,7 @@ export type CatalogResult = {
   pets: PetDescriptor[];
   diagnostics: CatalogDiagnostic[];
   codexBundles: Array<{ path: string; version?: string }>;
+  notices: string[];
 };
 
 export type AppConfig = {

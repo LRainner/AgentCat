@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ANIMATIONS, LOOK_ANGLES, type AnimationName } from "./animation-table";
+import { ANIMATIONS, LOOK_ANGLES, spriteRows, type AnimationName } from "./animation-table";
 import { PetRenderer } from "./pet-renderer";
 import type { AppConfig, CatalogResult, PetDescriptor } from "./types";
-import { nativeMessages, setLanguage, t, translateDocument } from "./i18n";
+import { getLanguage, nativeMessages, setLanguage, t, translateDocument } from "./i18n";
 
 const select = document.querySelector<HTMLSelectElement>("#debug-pet")!;
 const sprite = document.querySelector<HTMLElement>("#debug-sprite")!;
@@ -18,6 +18,7 @@ type SpriteInspection = { unusedCells: number; nonTransparentPixels: number; tra
 function applyLanguage(config: AppConfig): void {
   setLanguage(config.language);
   translateDocument();
+  void invoke("set_ui_language", { language: getLanguage() });
 }
 
 renderer.onFrame = (frame) => {
@@ -50,7 +51,7 @@ async function loadPet(index: number): Promise<void> {
   const scale = Number((document.querySelector<HTMLInputElement>("#debug-scale")!).value);
   await renderer.setPet(active, image, scale);
   const inspection = await invoke<SpriteInspection>("inspect_sprite", { path: active.spritesheetPath, version: active.version });
-  validation.innerHTML = `<strong>${escapeHtml(active.displayName)}</strong> · ${escapeHtml(active.source)}<br><strong class="status-ok">${t("Dimensions are correct")}</strong><br>${active.width}×${active.height} · 8×${active.version === 2 ? 11 : 9} · cell 192×208<br><strong class="${inspection.transparent ? "status-ok" : "status-error"}">${inspection.transparent ? t("Unused cells are fully transparent") : t("Unused cells contain {count} non-transparent pixels", { count: inspection.nonTransparentPixels })}</strong> · ${t("{count} cells", { count: inspection.unusedCells })}<br><code>${escapeHtml(active.spritesheetPath)}</code>`;
+  validation.innerHTML = `<strong>${escapeHtml(active.displayName)}</strong> · ${escapeHtml(active.source)}<br><strong class="status-ok">${t("Dimensions are correct")}</strong><br>${active.width}×${active.height} · 8×${spriteRows(active.version)} · cell 192×208<br><strong class="${inspection.transparent ? "status-ok" : "status-error"}">${inspection.transparent ? t("Unused cells are fully transparent") : t("Unused cells contain {count} non-transparent pixels", { count: inspection.nonTransparentPixels })}</strong> · ${t("{count} cells", { count: inspection.unusedCells })}<br><code>${escapeHtml(active.spritesheetPath)}</code>`;
   document.querySelector<HTMLElement>("#look-buttons")!.classList.toggle("disabled", active.version !== 2);
 }
 

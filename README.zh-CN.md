@@ -76,7 +76,10 @@ Agent Cat 通过内嵌插件 [`dsh-session-agent-cat`](plugins/dsh-session-agent
 - 单格尺寸：`192 × 208`
 - v1 精灵图：`8 × 9` 格（`1536 × 1872`）
 - v2 精灵图：`8 × 11` 格（`1536 × 2288`）
-- `spriteVersionNumber` 可为 `1` 或 `2`；省略时按 v1 处理
+- v3 精灵图：`8 × 17` 格（`1536 × 3536`）
+- `spriteVersionNumber` 可为 `1`、`2` 或 `3`；省略时按 v1 处理
+- `id` 与 `displayName` 可省略：缺失时用目录名代替，ChatGPT 桌面版写出的宠物包就是这样
+- v3 精灵图仍使用前 9 行动画；多出的行暂未驱动，因此 v3 宠物能正常播放动画，但不会跟随鼠标
 
 你可以把自定义宠物包放入 `~/.codex/pets`，也可以在设置中添加其他目录。
 

@@ -1,4 +1,4 @@
-import { ANIMATIONS, type AnimationName } from "./animation-table";
+import { ANIMATIONS, spriteRows, type AnimationName } from "./animation-table";
 import type { PetDescriptor } from "./types";
 
 const CELL_WIDTH = 192;
@@ -28,7 +28,7 @@ export class PetRenderer {
 
   resize(scale: number): void {
     this.scale = scale;
-    const rows = this.pet?.version === 2 ? 11 : 9;
+    const rows = spriteRows(this.pet?.version ?? 1);
     this.element.style.width = `${CELL_WIDTH * scale}px`;
     this.element.style.height = `${CELL_HEIGHT * scale}px`;
     this.element.style.backgroundSize = `${CELL_WIDTH * 8 * scale}px ${CELL_HEIGHT * rows * scale}px`;

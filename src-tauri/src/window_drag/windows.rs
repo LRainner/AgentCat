@@ -1,3 +1,4 @@
+use crate::tr;
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -38,7 +39,7 @@ struct NativeDragSession {
 impl NativeDragRegistry {
     fn begin(&mut self, id: u64) -> Result<(), String> {
         if self.active.is_some() {
-            return Err("已有窗口拖动正在进行".into());
+            return Err(tr!("A window drag is already in progress"));
         }
         self.active = Some(NativeDragSession { id, entered: false });
         Ok(())
@@ -84,11 +85,11 @@ pub fn install(window: &WebviewWindow, app: AppHandle) -> Result<(), String> {
 pub fn start(app: &AppHandle, drag_id: u64) -> Result<CompletionMode, String> {
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "宠物窗口不存在".to_string())?;
+        .ok_or_else(|| tr!("The pet window does not exist"))?;
     app.state::<WindowDragState>()
         .0
         .lock()
-        .map_err(|_| "窗口拖动状态不可用".to_string())?
+        .map_err(|_| tr!("Window drag state is unavailable"))?
         .begin(drag_id)?;
 
     if let Err(error) = window.start_dragging() {

@@ -9,12 +9,18 @@
 插件发布在 npm 上，包名为 `dsh-session-agent-cat`，通过 DSH 自带的安装器装进 profile：
 
 ```sh
-dsh plugin --profile <name> add dsh-session-agent-cat@0.1.4
+dsh plugin --profile <name> add dsh-session-agent-cat@0.1.5
 ```
 
 包内声明了 `dsh.bundle.patch`，DSH 会把包装进 profile、追加到 `dsh.profile.bundles`，并自动应用 bundle 的补丁层。在 Agent Cat 的「设置 → 智能体 → DeepSeek Harness」点「连接」会自动执行这条命令。补丁改动会热重载，但插件包只在启动时加载 —— 首次安装或更新后请重启 DeepSeek Harness。
 
 `enabled` 默认为 `true`，设为 `false` 可停止转发；`endpoint` 可覆盖默认本地端点（macOS 为 `~/.config/agent-cat/agent-cat.sock`，Windows 为 `%APPDATA%\io.github.agent-cat\agent-cat.endpoint`）。
+
+## 兼容性
+
+包内声明的 `engines.dsh` 覆盖 DeepSeek Harness 0.1、0.2，以及从 `0.3.0-rc.2` 起、低于 `1.0.0` 的所有版本。DSH 校验该范围时开启了预发布支持（`@deepseek-ai/dsh-app-boot` 中的 `semver.satisfies(runtime, range, { includePrerelease: true })`），因此 `0.4.0-rc.1` 这类未来的预发布小版本也能直接安装，无需再改元数据。
+
+桥接只依赖公开的 `session/event` 与 `session/disposed` 接口。如果将来 DSH 不再发送这两个事件，Agent Cat 的「设置 → 智能体」卡片会保留此前验证过的「已连接」状态，只有「最后事件」时间会过期；更新插件后重新连接即可重新验证。
 
 ## 事件映射
 

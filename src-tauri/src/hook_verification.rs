@@ -1,4 +1,4 @@
-use crate::{config, hook_installer};
+use crate::{config, hook_installer, tr};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -135,9 +135,20 @@ fn load(agent: &str) -> Result<VerificationState, String> {
     if !path.exists() {
         return Ok(VerificationState::default());
     }
-    let bytes =
-        std::fs::read(&path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("解析 {} 失败：{error}", path.display()))
+    let bytes = std::fs::read(&path).map_err(|error| {
+        tr!(
+            "Failed to read {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        tr!(
+            "Failed to parse {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })
 }
 
 fn save(agent: &str, state: &VerificationState) -> Result<(), String> {

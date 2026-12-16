@@ -1,5 +1,5 @@
 use super::{HookSpec, CLAUDE_CODE, CLAUDE_CODE_EVENTS};
-use crate::config;
+use crate::{config, tr};
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
@@ -20,7 +20,7 @@ fn config_root(config_dir: Option<&OsStr>, home: Option<&Path>) -> Option<PathBu
 pub(super) fn resolved_config_root() -> Result<PathBuf, String> {
     let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
     config_root(config_dir.as_deref(), Some(&config::home_dir()?))
-        .ok_or_else(|| "无法确定 Claude Code 配置目录".to_string())
+        .ok_or_else(|| tr!("Unable to determine the Claude Code config directory"))
 }
 
 pub(super) fn spec() -> Result<HookSpec, String> {

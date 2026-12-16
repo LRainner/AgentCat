@@ -10,7 +10,7 @@
 //! by hand. That legacy state is swept on the next install or uninstall, after
 //! which the npm bundle takes over.
 
-use crate::config;
+use crate::{config, tr};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -24,7 +24,7 @@ pub const PLUGIN_NAME: &str = "dsh-session-agent-cat";
 /// Plugin version this Agent Cat build installs and verifies. Keep it in sync
 /// with `plugins/dsh-session-agent-cat/package.json`; the npm release is
 /// published by the Release workflow.
-pub const PLUGIN_VERSION: &str = "0.1.4";
+pub const PLUGIN_VERSION: &str = "0.1.5";
 
 /// Marker the legacy installer inserted into a user patch layer.
 const PATCH_MARKER: &str = "- id: session-agent-cat";
@@ -134,14 +134,20 @@ fn remove_marker_from_patch(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Ok(());
     }
-    let bytes = fs::read(path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+    let bytes = fs::read(path).map_err(|error| {
+        tr!(
+            "Failed to read {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
     if !contains_marker(&bytes) {
         return Ok(());
     }
     let content = String::from_utf8(bytes).map_err(|_| {
-        format!(
-            "{} 不是 UTF-8 文本，无法自动清理其中的旧版插件配置",
-            path.display()
+        tr!(
+            "{path} is not UTF-8 text, so the legacy plugin entry cannot be cleaned automatically",
+            path = path.display()
         )
     })?;
     let updated = remove_insert_block(&content);
@@ -149,9 +155,10 @@ fn remove_marker_from_patch(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     config::atomic_write(path, updated.as_bytes()).map_err(|error| {
-        format!(
-            "写入 {} 失败：{error}。请关闭占用该文件的程序后重试",
-            path.display()
+        tr!(
+            "Failed to write {path}: {error}. Close the program that holds the file and try again",
+            path = path.display(),
+            error = error
         )
     })
 }
@@ -560,8 +567,7 @@ fn dsh_plugin_args(profile: &str, action: &str, target: &str) -> Vec<String> {
 
 fn run_dsh(args: &[String]) -> Result<(), String> {
     let launcher = find_dsh_launcher().ok_or_else(|| {
-        "找不到可用的 dsh 或 Node.js。请先安装 Node.js 和 DeepSeek Harness（npx @deepseek-ai/dsh 也可以），或把 dsh 所在目录加入 PATH 后重试。"
-            .to_string()
+        tr!("Could not find dsh or Node.js. Install Node.js and DeepSeek Harness (npx @deepseek-ai/dsh works too), or add the dsh directory to PATH and try again.")
     })?;
     let mut command = if launcher.via_shell {
         // `dsh` is a `.cmd` shim on Windows, which CreateProcess cannot launch
@@ -584,17 +590,20 @@ fn run_dsh(args: &[String]) -> Result<(), String> {
             command.env("PATH", joined);
         }
     }
-    let output = command
-        .args(args)
-        .output()
-        .map_err(|error| format!("无法运行 {}：{error}", launcher.program.display()))?;
+    let output = command.args(args).output().map_err(|error| {
+        tr!(
+            "Unable to run {program}: {error}",
+            program = launcher.program.display(),
+            error = error
+        )
+    })?;
     if output.status.success() {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let detail = if stderr.is_empty() { stdout } else { stderr };
-    Err(format!("dsh plugin 失败：{detail}"))
+    Err(tr!("dsh plugin failed: {detail}", detail = detail))
 }
 
 fn profile_manifest(home: &Path, profile: &str) -> Option<Value> {
@@ -651,29 +660,34 @@ fn status_at(home: &Path) -> Result<DshHookStatus, String> {
     let legacy = legacy_home || legacy_profile;
     let installed = dependency && bundled && plugin_source_exists && !legacy;
     let message = if legacy_home {
-        format!(
-            "检测到 home 级旧版补丁行：{}。请先删除其中的 session-agent-cat 行后重试",
-            home.join("cordis.patch.yml").display()
+        tr!(
+            "A legacy patch row was found at the home level: {path}. Delete its session-agent-cat row and try again",
+            path = home.join("cordis.patch.yml").display()
         )
     } else if legacy_profile {
-        format!(
-            "检测到旧版安装，连接时将自动清理 {} 中的旧配置",
-            profile_patch(home, &profile).display()
+        tr!(
+            "A legacy install was detected; connecting will clean up the old entry in {path}",
+            path = profile_patch(home, &profile).display()
         )
     } else if installed {
         match installed_version(home, &profile).as_deref() {
             Some(version) if version == PLUGIN_VERSION => {
-                format!("DeepSeek Harness 插件 {PLUGIN_VERSION} 已安装")
+                tr!(
+                    "DeepSeek Harness plugin {version} is installed",
+                    version = PLUGIN_VERSION
+                )
             }
-            Some(version) => format!(
-                "插件版本 {version} 与 Agent Cat 期望的 {PLUGIN_VERSION} 不一致，请重新连接以更新"
+            Some(version) => tr!(
+                "Plugin version {installed} differs from the {expected} Agent Cat expects; reconnect to update",
+                installed = version,
+                expected = PLUGIN_VERSION
             ),
-            None => "插件安装不完整；请重新连接以修复".to_string(),
+            None => tr!("The plugin installation is incomplete; reconnect to repair it"),
         }
     } else if dependency || bundled {
-        "插件安装不完整；请重新连接以修复".to_string()
+        tr!("The plugin installation is incomplete; reconnect to repair it")
     } else {
-        "尚未安装 DeepSeek Harness 插件".to_string()
+        tr!("The DeepSeek Harness plugin is not installed yet")
     };
     Ok(DshHookStatus {
         harness_home: home.to_string_lossy().to_string(),
@@ -697,9 +711,9 @@ fn install_at(home: &Path) -> Result<DshHookStatus, String> {
     // call. Installing beside it would duplicate the row id.
     let home_patch = home.join("cordis.patch.yml");
     if home_patch.is_file() && patch_contains_marker(&home_patch) {
-        return Err(format!(
-            "检测到 home 级旧版补丁行：{}。home 级 patch 影响所有 profile，请先删除其中的 session-agent-cat 行后重试。",
-            home_patch.display()
+        return Err(tr!(
+            "A legacy patch row was found at the home level: {path}. A home-level patch affects every profile; delete its session-agent-cat row and try again.",
+            path = home_patch.display()
         ));
     }
 
@@ -707,10 +721,13 @@ fn install_at(home: &Path) -> Result<DshHookStatus, String> {
     // so a failed `dsh plugin add` can restore the working bridge.
     let patch = profile_patch(home, &profile);
     let previous = if patch.is_file() && patch_contains_marker(&patch) {
-        Some(
-            fs::read_to_string(&patch)
-                .map_err(|error| format!("读取旧版插件配置 {} 失败：{error}", patch.display()))?,
-        )
+        Some(fs::read_to_string(&patch).map_err(|error| {
+            tr!(
+                "Failed to read the legacy plugin config {path}: {error}",
+                path = patch.display(),
+                error = error
+            )
+        })?)
     } else {
         None
     };
@@ -918,7 +935,7 @@ mod tests {
 
         let status = status_at(&home).unwrap();
         assert!(!status.installed);
-        assert!(status.message.contains("不完整"));
+        assert!(status.message.contains("incomplete"));
 
         fs::remove_dir_all(&home).unwrap();
     }
@@ -931,7 +948,7 @@ mod tests {
         let status = status_at(&home).unwrap();
         assert!(!status.installed);
         assert!(!status.plugin_source_exists);
-        assert!(status.message.contains("尚未安装"));
+        assert!(status.message.contains("not installed"));
 
         fs::remove_dir_all(&home).unwrap();
     }
@@ -950,7 +967,7 @@ mod tests {
         let status = status_at(&home).unwrap();
         assert!(status.legacy);
         assert!(!status.installed);
-        assert!(status.message.contains("旧版"));
+        assert!(status.message.contains("legacy"));
 
         remove_marker_from_patch(&patch).unwrap();
         let cleaned = fs::read_to_string(&patch).unwrap();
@@ -1088,13 +1105,13 @@ mod tests {
     #[test]
     fn add_and_remove_commands_target_the_resolved_profile() {
         assert_eq!(
-            dsh_plugin_args("web", "add", "dsh-session-agent-cat@0.1.4"),
+            dsh_plugin_args("web", "add", "dsh-session-agent-cat@0.1.5"),
             vec![
                 "plugin",
                 "--profile",
                 "web",
                 "add",
-                "dsh-session-agent-cat@0.1.4"
+                "dsh-session-agent-cat@0.1.5"
             ]
         );
         assert_eq!(
