@@ -15,7 +15,7 @@ The plugin is published on npm as `dsh-session-agent-cat`. Install it into a
 profile with DSH's own installer:
 
 ```sh
-dsh plugin --profile <name> add dsh-session-agent-cat@0.1.4
+dsh plugin --profile <name> add dsh-session-agent-cat@0.1.5
 ```
 
 The package declares `dsh.bundle.patch`, so DSH links it into the profile,
@@ -27,6 +27,15 @@ startup — restart DeepSeek Harness after the first install or an update.
 `enabled` defaults to `true`; set it to `false` to stop forwarding. `endpoint`
 overrides the default local endpoint (`~/.config/agent-cat/agent-cat.sock` on
 macOS, `%APPDATA%\io.github.agent-cat\agent-cat.endpoint` on Windows).
+
+## Compatibility
+
+The package declares an `engines.dsh` range covering DeepSeek Harness 0.1, 0.2,
+and everything from `0.3.0-rc.2` up to (but excluding) `1.0.0`, so a DSH minor
+release no longer rejects the install. The bridge only relies on the public
+`session/event` and `session/disposed` seams; if a future DSH release changes
+those, Agent Cat's Settings → Agents card reports "Not connected" instead of
+silently showing stale state.
 
 ## Event mapping
 
