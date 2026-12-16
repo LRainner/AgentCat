@@ -1,3 +1,4 @@
+use crate::tr;
 use std::{
     path::Path,
     sync::{
@@ -42,7 +43,12 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     std::process::Command::new("open")
         .arg(path)
         .spawn()
-        .map_err(|error| format!("无法在 Finder 中打开：{error}"))?;
+        .map_err(|error| {
+            tr!(
+                "Unable to open the folder in Finder: {error}",
+                error = error
+            )
+        })?;
     Ok(())
 }
 
@@ -55,7 +61,7 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
 pub fn reveal_window(window: &WebviewWindow) -> Result<(), String> {
     let handle = window.ns_window().map_err(|error| error.to_string())?;
     if handle.is_null() {
-        return Err("宠物窗口句柄不可用".to_string());
+        return Err(tr!("The pet window handle is unavailable"));
     }
     // Only reached from the main thread, which is where AppKit requires this.
     let ns_window: &NSWindow = unsafe { &*handle.cast() };
@@ -91,7 +97,12 @@ where
                 }
             }
         })
-        .map_err(|error| format!("启动全屏监听线程失败：{error}"))?;
+        .map_err(|error| {
+            tr!(
+                "Failed to start the fullscreen observer thread: {error}",
+                error = error
+            )
+        })?;
 
     let workspace = NSWorkspace::sharedWorkspace();
     let center = workspace.notificationCenter();

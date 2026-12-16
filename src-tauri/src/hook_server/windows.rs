@@ -1,4 +1,4 @@
-use crate::config;
+use crate::{config, tr};
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
@@ -9,12 +9,17 @@ use std::{
 pub(super) const ENDPOINT_NAME: &str = "agent-cat.endpoint";
 
 pub(super) fn connect(path: &Path) -> Result<TcpStream, String> {
-    let value = fs::read_to_string(path)
-        .map_err(|error| format!("读取 Hook 端点 {} 失败：{error}", path.display()))?;
+    let value = fs::read_to_string(path).map_err(|error| {
+        tr!(
+            "Failed to read the hook endpoint {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
     let port = value
         .trim()
         .parse::<u16>()
-        .map_err(|_| format!("Hook 端点 {} 无效", path.display()))?;
+        .map_err(|_| tr!("The hook endpoint {path} is invalid", path = path.display()))?;
     let address = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     TcpStream::connect_timeout(&address, Duration::from_millis(150))
         .map_err(|error| error.to_string())
@@ -22,13 +27,18 @@ pub(super) fn connect(path: &Path) -> Result<TcpStream, String> {
 
 pub(super) fn bind(path: &Path) -> Result<TcpListener, String> {
     if path.exists() {
-        fs::remove_file(path).map_err(|error| format!("清理旧 Hook 端点失败：{error}"))?;
+        fs::remove_file(path).map_err(|error| {
+            tr!(
+                "Failed to remove the old hook endpoint: {error}",
+                error = error
+            )
+        })?;
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .map_err(|error| format!("绑定本地 Hook 端口失败：{error}"))?;
+        .map_err(|error| tr!("Failed to bind the local hook port: {error}", error = error))?;
     let port = listener
         .local_addr()
-        .map_err(|error| format!("读取本地 Hook 端口失败：{error}"))?
+        .map_err(|error| tr!("Failed to read the local hook port: {error}", error = error))?
         .port();
     config::atomic_write(path, port.to_string().as_bytes())?;
     Ok(listener)

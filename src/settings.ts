@@ -20,6 +20,7 @@ import {
 } from "./update-progress";
 import { AGENT_EVENT_CHANNEL, agentDisplayName, type RawAgentEvent } from "./agents";
 import {
+  getLanguage,
   localeTag,
   nativeMessages,
   setLanguage,
@@ -223,6 +224,7 @@ async function initialize(): Promise<void> {
 
 function applyLanguage(preference: LanguagePreference): void {
   setLanguage(preference);
+  void invoke("set_ui_language", { language: getLanguage() });
   translateDocument();
   if (currentVersion) document.querySelector<HTMLElement>("#current-version")!.textContent = `v${currentVersion}`;
   renderUpdatePresentation();
@@ -579,7 +581,18 @@ async function refreshCatalog(): Promise<void> {
     grid.append(...await Promise.all(pets.map(petCard)));
     catalogElement.append(group);
   }
-  if (!catalog.pets.length) catalogElement.innerHTML = `<div class="empty-state">${t("No valid pets were found. Agent Cat will continue using the original CSS fallback cat.")}</div>`;
+  if (catalog.notices.length) {
+    const notice = document.createElement("p");
+    notice.className = "empty-state";
+    notice.textContent = catalog.notices.join(" · ");
+    catalogElement.append(notice);
+  }
+  if (!catalog.pets.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = t("No valid pets were found. Agent Cat will continue using the original CSS fallback cat.");
+    catalogElement.append(empty);
+  }
   if (catalog.diagnostics.length) {
     const details = document.createElement("details");
     details.innerHTML = `<summary>${t("View invalid pets")}</summary><ul>${catalog.diagnostics.map((item) => `<li><code>${escapeHtml(item.path)}</code><br>${escapeHtml(item.message)}</li>`).join("")}</ul>`;

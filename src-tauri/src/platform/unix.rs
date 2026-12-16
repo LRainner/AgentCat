@@ -9,7 +9,12 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(path)
         .spawn()
-        .map_err(|error| format!("无法在文件管理器中打开：{error}"))?;
+        .map_err(|error| {
+            tr!(
+                "Unable to open the folder in the file manager: {error}",
+                error = error
+            )
+        })?;
     Ok(())
 }
 

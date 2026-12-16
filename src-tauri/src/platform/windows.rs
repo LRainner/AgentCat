@@ -1,3 +1,4 @@
+use crate::tr;
 use std::{
     iter::once,
     mem::size_of,
@@ -79,8 +80,9 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     };
     let status = result as isize;
     if status <= 32 {
-        Err(format!(
-            "无法在文件资源管理器中打开（ShellExecuteW 错误码 {status}）"
+        Err(tr!(
+            "Unable to open File Explorer (ShellExecuteW error {status})",
+            status = status
         ))
     } else {
         Ok(())
@@ -112,7 +114,7 @@ where
     let (sender, receiver) = mpsc::channel::<bool>();
     SENDER
         .set(sender)
-        .map_err(|_| "全屏观察器已经启动".to_string())?;
+        .map_err(|_| tr!("The fullscreen observer is already running"))?;
     std::thread::Builder::new()
         .name("agent-cat-fullscreen".into())
         .spawn(move || {
@@ -120,11 +122,21 @@ where
                 on_change(fullscreen);
             }
         })
-        .map_err(|error| format!("启动全屏监听线程失败：{error}"))?;
+        .map_err(|error| {
+            tr!(
+                "Failed to start the fullscreen observer thread: {error}",
+                error = error
+            )
+        })?;
     std::thread::Builder::new()
         .name("agent-cat-winevent".into())
         .spawn(observe_window_events)
-        .map_err(|error| format!("启动全屏事件线程失败：{error}"))?;
+        .map_err(|error| {
+            tr!(
+                "Failed to start the fullscreen event thread: {error}",
+                error = error
+            )
+        })?;
     Ok(())
 }
 

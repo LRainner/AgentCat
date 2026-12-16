@@ -1,4 +1,4 @@
-use crate::config;
+use crate::{config, tr};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -104,7 +104,7 @@ fn spec(agent: &str) -> Result<HookSpec, String> {
     match agent {
         CODEX => codex::spec(),
         CLAUDE_CODE => claude_code::spec(),
-        _ => Err(format!("不支持的 Agent：{agent}")),
+        _ => Err(tr!("Unsupported agent: {agent}", agent = agent)),
     }
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn transcript_root(agent: &str) -> Result<Option<PathBuf>, String> {
         CODEX => Ok(None),
         DSH => Ok(None),
         CLAUDE_CODE => claude_code::resolved_config_root().map(Some),
-        _ => Err(format!("不支持的 Agent：{agent}")),
+        _ => Err(tr!("Unsupported agent: {agent}", agent = agent)),
     }
 }
 
@@ -137,7 +137,10 @@ pub fn status(agent: &str) -> Result<HookStatus, String> {
             globally_disabled: false,
             installed_events: 0,
             expected_events: spec.events.len(),
-            message: format!("尚未安装 {} 的 Agent Cat Hook", spec.display_name),
+            message: tr!(
+                "Agent Cat hooks for {agent} are not installed yet",
+                agent = spec.display_name
+            ),
         });
     }
     let value = parse_existing(path)?;
@@ -156,13 +159,17 @@ pub fn status(agent: &str) -> Result<HookStatus, String> {
         installed_events,
         expected_events: spec.events.len(),
         message: if globally_disabled {
-            "Claude Code 已全局禁用所有 Hooks".to_string()
+            tr!("Claude Code has disabled all hooks globally")
         } else if installed_events == spec.events.len() {
-            format!("{} 的 Agent Cat Hook 已安装", spec.display_name)
+            tr!(
+                "Agent Cat hooks for {agent} are installed",
+                agent = spec.display_name
+            )
         } else {
-            format!(
-                "已安装 {installed_events}/{} 个事件，需要修复",
-                spec.events.len()
+            tr!(
+                "{installed}/{expected} events installed, repair required",
+                installed = installed_events,
+                expected = spec.events.len()
             )
         },
     })
@@ -270,9 +277,9 @@ pub fn install(agent: &str) -> Result<HookStatus, String> {
         json!({})
     };
     if !root.is_object() {
-        return Err(format!(
-            "{} 顶层必须是 JSON 对象；未覆盖原文件",
-            path.display()
+        return Err(tr!(
+            "{path} must be a JSON object at the top level; the original file was left untouched",
+            path = path.display()
         ));
     }
     let command = expected_command(spec.agent)?;
@@ -284,8 +291,12 @@ pub fn install(agent: &str) -> Result<HookStatus, String> {
 }
 
 fn expected_command(agent: &str) -> Result<String, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("无法确定 Agent Cat 可执行文件：{error}"))?;
+    let executable = std::env::current_exe().map_err(|error| {
+        tr!(
+            "Unable to determine the Agent Cat executable: {error}",
+            error = error
+        )
+    })?;
     Ok(build_hook_command(&executable, agent))
 }
 
@@ -315,7 +326,10 @@ fn add_agent_cat_entries(root: &mut Value, spec: &HookSpec, command: &str) -> Re
     let root_object = root.as_object_mut().unwrap();
     let hooks = root_object.entry("hooks").or_insert_with(|| json!({}));
     if !hooks.is_object() {
-        return Err("hooks.json 的 hooks 字段必须是对象；未覆盖原文件".into());
+        return Err(tr!(
+            "The hooks field in {path} must be an object; the original file was left untouched",
+            path = spec.path.display()
+        ));
     }
     for event in missing {
         let event_groups = hooks
@@ -323,9 +337,12 @@ fn add_agent_cat_entries(root: &mut Value, spec: &HookSpec, command: &str) -> Re
             .unwrap()
             .entry(event)
             .or_insert_with(|| json!([]));
-        let groups = event_groups
-            .as_array_mut()
-            .ok_or_else(|| format!("hooks.{event} 必须是数组；未覆盖原文件"))?;
+        let groups = event_groups.as_array_mut().ok_or_else(|| {
+            tr!(
+                "hooks.{event} must be an array; the original file was left untouched",
+                event = event
+            )
+        })?;
         groups.push(json!({ "hooks": [command_handler(command, spec.agent)] }));
     }
     Ok(())
@@ -373,11 +390,18 @@ fn remove_agent_cat_entries(root: &mut Value, spec: &HookSpec) {
 }
 
 fn parse_existing(path: &std::path::Path) -> Result<Value, String> {
-    let bytes = fs::read(path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+    let bytes = fs::read(path).map_err(|error| {
+        tr!(
+            "Failed to read {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
     serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "{} 无法解析：{error}。为保护现有 Hook，Agent Cat 不会覆盖它。",
-            path.display()
+        tr!(
+            "{path} could not be parsed: {error}. Agent Cat will not overwrite it, to protect existing hooks.",
+            path = path.display(),
+            error = error
         )
     })
 }

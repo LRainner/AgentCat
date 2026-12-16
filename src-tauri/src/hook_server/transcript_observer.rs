@@ -1,5 +1,5 @@
 use super::{emit_event, now_ms, AgentEvent};
-use crate::hook_installer;
+use crate::{hook_installer, tr};
 use std::{
     collections::{HashMap, VecDeque},
     fs::File,
@@ -76,7 +76,10 @@ pub(super) fn start(app: AppHandle) -> Result<(), String> {
         .map(|_| ())
         .map_err(|error| {
             runtime.running.store(false, Ordering::Release);
-            format!("启动 Agent transcript 观察器失败：{error}")
+            tr!(
+                "Failed to start the Agent transcript observer: {error}",
+                error = error
+            )
         })
 }
 

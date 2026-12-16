@@ -1,3 +1,4 @@
+use crate::tr;
 use std::{
     fs,
     os::unix::{
@@ -15,14 +16,28 @@ pub(super) fn connect(path: &Path) -> Result<UnixStream, String> {
 
 pub(super) fn bind(path: &Path) -> Result<UnixListener, String> {
     if path.exists() {
-        let metadata =
-            fs::symlink_metadata(path).map_err(|error| format!("检查旧 socket 失败：{error}"))?;
+        let metadata = fs::symlink_metadata(path).map_err(|error| {
+            tr!(
+                "Failed to inspect the existing socket: {error}",
+                error = error
+            )
+        })?;
         if !metadata.file_type().is_socket() {
-            return Err(format!("{} 已存在且不是 Unix socket", path.display()));
+            return Err(tr!(
+                "{path} already exists and is not a Unix socket",
+                path = path.display()
+            ));
         }
-        fs::remove_file(path).map_err(|error| format!("清理旧 socket 失败：{error}"))?;
+        fs::remove_file(path)
+            .map_err(|error| tr!("Failed to remove the old socket: {error}", error = error))?;
     }
-    UnixListener::bind(path).map_err(|error| format!("绑定 {} 失败：{error}", path.display()))
+    UnixListener::bind(path).map_err(|error| {
+        tr!(
+            "Failed to bind {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })
 }
 
 pub(super) fn remove_owned_endpoint(path: &Path) {

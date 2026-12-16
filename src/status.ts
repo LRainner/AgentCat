@@ -12,7 +12,7 @@ import {
   showsAgentTaskSummary,
   type RawAgentEvent,
 } from "./agents";
-import { nativeMessages, setLanguage, t, translateDocument } from "./i18n";
+import { getLanguage, nativeMessages, setLanguage, t, translateDocument } from "./i18n";
 
 const FULLSCREEN_EVENT = "agent-cat-fullscreen-changed";
 
@@ -166,6 +166,7 @@ function applyConfig(next: AppConfig): void {
     setLanguage(config.language);
     translateDocument();
     void invoke("sync_native_i18n", { value: nativeMessages() });
+    void invoke("set_ui_language", { language: getLanguage() });
     controller.refreshLanguage();
   }
   if (previousSignature !== null && previousSignature !== nextSignature) {

@@ -1,5 +1,5 @@
 pub use crate::agent_events::AgentEvent;
-use crate::{agent_events, config, hook_installer};
+use crate::{agent_events, config, hook_installer, tr};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
@@ -181,7 +181,7 @@ pub fn start(app: AppHandle) -> Result<bool, String> {
             }
             RECEIVER_RUNNING.store(false, Ordering::Release);
         })
-        .map_err(|error| format!("启动 Hook 服务失败：{error}"));
+        .map_err(|error| tr!("Failed to start the hook service: {error}", error = error));
     if spawn_result.is_err() {
         RECEIVER_RUNNING.store(false, Ordering::Release);
         transcript_observer::cleanup();
@@ -259,7 +259,7 @@ fn incoming_agent_hint(bytes: &[u8]) -> Option<String> {
 
 pub fn test_event(app: &AppHandle, agent: &str, event: &str) -> Result<(), String> {
     if !DISPLAY_EVENTS.contains(&event) || !hook_installer::supports_event(agent, event) {
-        return Err("不支持的测试事件".into());
+        return Err(tr!("Unsupported test event"));
     }
     emit_event(
         app,
@@ -269,7 +269,7 @@ pub fn test_event(app: &AppHandle, agent: &str, event: &str) -> Result<(), Strin
             session_id: "agent-cat-test".into(),
             event: event.into(),
             timestamp: now_ms(),
-            title: (event == "UserPromptSubmit").then(|| "Agent Cat 实时状态测试".into()),
+            title: (event == "UserPromptSubmit").then(|| tr!("Agent Cat live status test")),
             tool_name: matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
                 .then(|| "Bash".into()),
             turn_id: None,
@@ -301,10 +301,12 @@ pub fn probe_hook(agent: &str) -> Result<HookRuntimeStatus, String> {
         agent,
         hook_installer::CODEX | hook_installer::CLAUDE_CODE | hook_installer::DSH
     ) {
-        return Err(format!("不支持的 Agent：{agent}"));
+        return Err(tr!("Unsupported agent: {agent}", agent = agent));
     }
     if !RECEIVER_RUNNING.load(Ordering::Acquire) {
-        return Err("Hook 状态接收器未运行，请重启 Agent Cat".into());
+        return Err(tr!(
+            "The hook status receiver is not running; restart Agent Cat"
+        ));
     }
     let timestamp = now_ms();
     let session_id = format!("agent-cat-probe-{timestamp}");
@@ -315,37 +317,46 @@ pub fn probe_hook(agent: &str) -> Result<HookRuntimeStatus, String> {
             "session_id": &session_id,
             "hook_event_name": "Stop",
             "turn_id": &turn_id,
-            "display_title": "Agent Cat 连接测试"
+            "display_title": tr!("Agent Cat connection test")
         }),
     )?;
     if !wait_for_probe_event(agent, &session_id, "Stop") {
-        return Err("Hook 测试结束事件未到达 Agent Cat，请尝试重启应用".into());
+        return Err(tr!(
+            "The hook test completion event never reached Agent Cat; try restarting the app"
+        ));
     }
     Ok(runtime_status(agent))
 }
 
 fn relay_probe_event(agent: &str, payload: serde_json::Value) -> Result<(), String> {
     let payload = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("无法确定 Agent Cat 可执行文件：{error}"))?;
+    let executable = std::env::current_exe().map_err(|error| {
+        tr!(
+            "Unable to determine the Agent Cat executable: {error}",
+            error = error
+        )
+    })?;
     let mut child = Command::new(executable)
         .args(["hook", "--agent", agent])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("无法启动 Hook 测试：{error}"))?;
+        .map_err(|error| tr!("Unable to start the hook test: {error}", error = error))?;
     child
         .stdin
         .take()
-        .ok_or_else(|| "无法写入 Hook 测试输入".to_string())?
+        .ok_or_else(|| tr!("Unable to write the hook test input"))?
         .write_all(&payload)
-        .map_err(|error| format!("写入 Hook 测试失败：{error}"))?;
-    let result = child
-        .wait()
-        .map_err(|error| format!("等待 Hook 测试失败：{error}"))?;
+        .map_err(|error| tr!("Failed to write the hook test: {error}", error = error))?;
+    let result = child.wait().map_err(|error| {
+        tr!(
+            "Failed while waiting for the hook test: {error}",
+            error = error
+        )
+    })?;
     if !result.success() {
-        return Err("Hook 测试进程异常退出".into());
+        return Err(tr!("The hook test process exited abnormally"));
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-use crate::platform;
+use crate::{platform, tr};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -198,7 +198,7 @@ pub fn home_dir() -> Result<PathBuf, String> {
 
     value
         .map(PathBuf::from)
-        .ok_or_else(|| "无法确定用户主目录".to_string())
+        .ok_or_else(|| tr!("Unable to determine the user home directory"))
 }
 
 pub fn config_dir() -> Result<PathBuf, String> {
@@ -222,14 +222,28 @@ pub fn load() -> Result<AppConfig, String> {
     if !path.exists() {
         return Ok(AppConfig::default());
     }
-    let bytes =
-        fs::read(&path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("解析 {} 失败：{error}", path.display()))
+    let bytes = fs::read(&path).map_err(|error| {
+        tr!(
+            "Failed to read {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        tr!(
+            "Failed to parse {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })
 }
 
 pub fn save(config: &AppConfig) -> Result<(), String> {
     if config.version != 1 {
-        return Err(format!("不支持配置版本 {}", config.version));
+        return Err(tr!(
+            "Unsupported config version {version}",
+            version = config.version
+        ));
     }
     let path = config_path()?;
     let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
@@ -239,13 +253,19 @@ pub fn save(config: &AppConfig) -> Result<(), String> {
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
-        .ok_or_else(|| "目标路径没有父目录".to_string())?;
+        .ok_or_else(|| tr!("The target path has no parent directory"))?;
     ensure_private_dir(parent)?;
     #[cfg(unix)]
     let target_mode = match fs::metadata(path) {
         Ok(metadata) => metadata.permissions().mode() & 0o7777,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0o600,
-        Err(error) => return Err(format!("读取 {} 权限失败：{error}", path.display())),
+        Err(error) => {
+            return Err(tr!(
+                "Failed to read permissions of {path}: {error}",
+                path = path.display(),
+                error = error
+            ))
+        }
     };
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -262,22 +282,53 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         options.write(true).create_new(true);
         #[cfg(unix)]
         options.mode(0o600);
-        let mut file = options
-            .open(&temp)
-            .map_err(|error| format!("创建 {} 失败：{error}", temp.display()))?;
+        let mut file = options.open(&temp).map_err(|error| {
+            tr!(
+                "Failed to create {path}: {error}",
+                path = temp.display(),
+                error = error
+            )
+        })?;
         #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(target_mode))
-            .map_err(|error| format!("设置 {} 权限失败：{error}", temp.display()))?;
-        file.write_all(bytes)
-            .map_err(|error| format!("写入 {} 失败：{error}", temp.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("同步 {} 失败：{error}", temp.display()))?;
-        platform::replace_file(&temp, path)
-            .map_err(|error| format!("替换 {} 失败：{error}", path.display()))?;
+            .map_err(|error| {
+                tr!(
+                    "Failed to set permissions on {path}: {error}",
+                    path = temp.display(),
+                    error = error
+                )
+            })?;
+        file.write_all(bytes).map_err(|error| {
+            tr!(
+                "Failed to write {path}: {error}",
+                path = temp.display(),
+                error = error
+            )
+        })?;
+        file.sync_all().map_err(|error| {
+            tr!(
+                "Failed to sync {path}: {error}",
+                path = temp.display(),
+                error = error
+            )
+        })?;
+        platform::replace_file(&temp, path).map_err(|error| {
+            tr!(
+                "Failed to replace {path}: {error}",
+                path = path.display(),
+                error = error
+            )
+        })?;
         #[cfg(unix)]
         fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("同步 {} 失败：{error}", parent.display()))?;
+            .map_err(|error| {
+                tr!(
+                    "Failed to sync {path}: {error}",
+                    path = parent.display(),
+                    error = error
+                )
+            })?;
         Ok(())
     })();
     if result.is_err() {
@@ -287,10 +338,21 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn ensure_private_dir(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|error| format!("创建 {} 失败：{error}", path.display()))?;
+    fs::create_dir_all(path).map_err(|error| {
+        tr!(
+            "Failed to create {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
     #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("设置 {} 权限失败：{error}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
+        tr!(
+            "Failed to set permissions on {path}: {error}",
+            path = path.display(),
+            error = error
+        )
+    })?;
     Ok(())
 }
 
