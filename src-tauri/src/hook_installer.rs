@@ -23,7 +23,10 @@ const CODEX_EVENTS: [&str; 12] = [
     "SessionEnd",
 ];
 
-const CLAUDE_CODE_EVENTS: [&str; 13] = [
+// Claude Code also has `Interrupt` since 2.1.335, but the 2.1.x CLIs that
+// Agent Cat still meets ignore unknown hook events with a warning, so it is not
+// installed until the integration can gate on the Claude Code version.
+const CLAUDE_CODE_EVENTS: [&str; 14] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -34,6 +37,7 @@ const CLAUDE_CODE_EVENTS: [&str; 13] = [
     "PreCompact",
     "PostCompact",
     "PermissionRequest",
+    "Notification",
     "Stop",
     "StopFailure",
     "SessionEnd",
@@ -679,11 +683,22 @@ mod tests {
             Some("TurnInterrupted")
         );
         assert!(!DSH_EVENTS.contains(&"Interrupt"));
-        // This branch does not install Claude Code's Interrupt (Claude support
-        // lives in the Claude integration change), so the canonical vocabulary
-        // must not accept it for Claude Code either.
+        // Claude's shared vocabulary has no Interrupt yet (this commit only
+        // adds Notification), so raw and canonical interrupt names stay
+        // unaccepted for Claude Code.
         assert_eq!(canonical_event(CLAUDE_CODE, "Interrupt"), None);
         assert_eq!(canonical_event(CLAUDE_CODE, "TurnInterrupted"), None);
+    }
+
+    #[test]
+    fn claude_event_list_includes_notification() {
+        assert_eq!(CLAUDE_CODE_EVENTS.len(), 14);
+        assert!(CLAUDE_CODE_EVENTS.contains(&"Notification"));
+        assert!(supports_hook_event(CLAUDE_CODE, "Notification"));
+        assert!(supports_event(CLAUDE_CODE, "Notification"));
+        assert!(!supports_event(CODEX, "Notification"));
+        assert_eq!(canonical_event(CLAUDE_CODE, "Notification").as_deref(), Some("Notification"));
+        assert_eq!(CLAUDE_CODE_EVENTS.last().copied(), Some("SessionEnd"));
     }
 
     #[test]

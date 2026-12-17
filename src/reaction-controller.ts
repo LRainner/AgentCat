@@ -73,6 +73,7 @@ export class ReactionController {
         session.compactResumeBase = null;
         break;
       case "PermissionRequest":
+      case "Notification":
         session.base = "waiting";
         break;
       case "Stop":

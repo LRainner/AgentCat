@@ -13,6 +13,7 @@ export type AgentEventName =
   | "PreCompact"
   | "PostCompact"
   | "PermissionRequest"
+  | "Notification"
   | "Stop"
   | "StopFailure"
   | "TurnInterrupted"
@@ -27,6 +28,7 @@ export type RawAgentEvent = {
   timestamp: number;
   title?: string;
   toolName?: string;
+  message?: string;
   turnId?: string;
   sessionSource?: string;
   compactTrigger?: string;

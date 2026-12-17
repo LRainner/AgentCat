@@ -87,6 +87,9 @@ struct HookInput {
     trigger: Option<String>,
     prompt: Option<String>,
     tool_name: Option<String>,
+    /// Claude Code `Notification` hooks carry a short `message` (and optional
+    /// `title`, which is not forwarded: the session title stays the task title).
+    message: Option<String>,
 }
 
 pub fn socket_path() -> Result<PathBuf, String> {
@@ -272,6 +275,7 @@ pub fn test_event(app: &AppHandle, agent: &str, event: &str) -> Result<(), Strin
             title: (event == "UserPromptSubmit").then(|| tr!("Agent Cat live status test")),
             tool_name: matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
                 .then(|| "Bash".into()),
+            message: None,
             turn_id: None,
             session_source: None,
             compact_trigger: None,
@@ -389,6 +393,7 @@ fn emit_parse_error(app: &AppHandle, agent: &str) {
             timestamp: now_ms(),
             title: None,
             tool_name: None,
+            message: None,
             turn_id: None,
             session_source: None,
             compact_trigger: None,
@@ -473,6 +478,7 @@ fn build_event(
         timestamp,
         title,
         tool_name: input.tool_name.as_deref().and_then(sanitize_tool_name),
+        message: input.message.as_deref().and_then(sanitize_display_text),
         turn_id: input.turn_id.as_deref().and_then(sanitize_identifier),
         session_source: input.source.as_deref().and_then(sanitize_hook_token),
         compact_trigger: input.trigger.as_deref().and_then(sanitize_hook_token),
@@ -499,6 +505,7 @@ fn validate_incoming_event(mut event: AgentEvent) -> Result<AgentEvent, String> 
     }
     event.title = event.title.as_deref().and_then(sanitize_display_text);
     event.tool_name = event.tool_name.as_deref().and_then(sanitize_tool_name);
+    event.message = event.message.as_deref().and_then(sanitize_display_text);
     event.turn_id = event.turn_id.as_deref().and_then(sanitize_identifier);
     event.session_source = event
         .session_source
@@ -650,6 +657,7 @@ mod tests {
             trigger: None,
             prompt: Some("修复实时状态显示".into()),
             tool_name: Some("bad tool name".into()),
+            message: None,
         };
         let event = build_event(hook_installer::CODEX, input, false, 42).unwrap();
         assert_eq!(event.timestamp, 42);
@@ -685,6 +693,7 @@ mod tests {
             trigger: None,
             prompt: None,
             tool_name: None,
+            message: None,
         };
         assert!(build_event(hook_installer::CODEX, unknown, false, 42).is_err());
 
@@ -696,6 +705,7 @@ mod tests {
             timestamp: 42,
             title: Some("  hello\nworld  ".into()),
             tool_name: Some("bad tool".into()),
+            message: None,
             turn_id: Some("turn-1".into()),
             session_source: Some("COMPACT".into()),
             compact_trigger: Some("manual".into()),
@@ -724,6 +734,7 @@ mod tests {
             timestamp: 42,
             title: None,
             tool_name: None,
+            message: None,
             turn_id: None,
             session_source: None,
             compact_trigger: None,
@@ -749,6 +760,7 @@ mod tests {
                 timestamp: 42,
                 title: None,
                 tool_name: None,
+                message: None,
                 turn_id: Some("turn-1".into()),
                 session_source: None,
                 compact_trigger: None,
@@ -865,5 +877,38 @@ mod tests {
         assert!(!serialized.contains("a243f905527191087"));
         assert!(!serialized.contains("private task description"));
         assert!(!serialized.contains("private command"));
+    }
+
+    #[test]
+    fn claude_notification_keeps_only_sanitized_message_text() {
+        assert!(hook_installer::supports_event(
+            hook_installer::CLAUDE_CODE,
+            "Notification"
+        ));
+        let input: HookInput = serde_json::from_value(serde_json::json!({
+            "session_id": "claude-session",
+            "hook_event_name": "Notification",
+            "message": "  Claude needs your permission\nto use Bash  ",
+            "title": "Claude Code",
+            "notification_type": "permission_request",
+            "transcript_path": "/tmp/claude.jsonl"
+        }))
+        .unwrap();
+        let event = build_event(hook_installer::CLAUDE_CODE, input, false, 42).unwrap();
+        assert_eq!(event.event, "Notification");
+        assert_eq!(
+            event.message.as_deref(),
+            Some("Claude needs your permission to use Bash")
+        );
+        assert_eq!(event.title, None);
+
+        // Sanitized again on the wire path, like every other free-text field.
+        let mut raw = event.clone();
+        raw.message = Some(format!("  hi\u{0007}there {}  ", "x".repeat(200)));
+        let sanitized = validate_incoming_event(raw).unwrap();
+        let message = sanitized.message.expect("message survives validation");
+        assert!(message.starts_with("hi there "), "{message}");
+        assert!(message.ends_with('…'));
+        assert_eq!(message.chars().count(), 80);
     }
 }

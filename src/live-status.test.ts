@@ -349,4 +349,39 @@ describe("LiveStatusController", () => {
     controller.dispose();
     vi.useRealTimers();
   });
+
+  it("shows a notification message as a waiting bubble that expires on its own", () => {
+    vi.useFakeTimers();
+    const updates: AgentLiveStatus[][] = [];
+    const controller = new LiveStatusController((statuses) => updates.push(statuses));
+    controller.setAgentEvent(event("UserPromptSubmit", 1, { agent: "claude-code", title: "实现实时状态气泡" }));
+    controller.setAgentEvent(event("Notification", 2, {
+      agent: "claude-code",
+      message: "Claude needs your permission to use Bash",
+    }));
+    expect(updates.at(-1)?.[0]).toMatchObject({
+      phase: "waiting",
+      detail: "Claude needs your permission to use Bash",
+      title: "实现实时状态气泡",
+    });
+    vi.advanceTimersByTime(29_999);
+    expect(updates.at(-1)?.[0]?.phase).toBe("waiting");
+    vi.advanceTimersByTime(1);
+    expect(updates.at(-1)).toEqual([]);
+    controller.dispose();
+    vi.useRealTimers();
+  });
+
+  it("falls back to a generic sentence when a notification has no message", () => {
+    vi.useFakeTimers();
+    const updates: AgentLiveStatus[][] = [];
+    const controller = new LiveStatusController((statuses) => updates.push(statuses));
+    controller.setAgentEvent(event("Notification", 1, { agent: "claude-code" }));
+    expect(updates.at(-1)?.[0]).toMatchObject({
+      phase: "waiting",
+      detail: "Claude Code 发来一条通知",
+    });
+    controller.dispose();
+    vi.useRealTimers();
+  });
 });

@@ -307,4 +307,14 @@ describe("ReactionController", () => {
     controller.dispose();
     vi.useRealTimers();
   });
+
+  it("switches to the waiting animation on a Claude Code notification", () => {
+    vi.useFakeTimers();
+    const { calls, controller } = harness();
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "PreToolUse", timestamp: 1 });
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Notification", timestamp: 2, message: "Claude is waiting for your input" });
+    expect(calls.at(-1)).toBe("waiting");
+    controller.dispose();
+    vi.useRealTimers();
+  });
 });
