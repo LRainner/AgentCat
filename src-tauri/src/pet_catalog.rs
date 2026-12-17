@@ -65,11 +65,12 @@ pub fn scan(
         match codex_source::builtin_pets(bundle) {
             Ok(scan) => {
                 if scan.pets.is_empty() && scan.errors.is_empty() {
-                    // A bundle without spritesheets is normal for recent ChatGPT
-                    // builds; say so instead of silently showing no built-in pets.
+                    // No scanned archive in this bundle carries spritesheets (for
+                    // example after a future packaging change); say so instead of
+                    // silently showing no built-in pets.
                     notices.push(tr!(
                         "Built-in pet scanning found no spritesheets under {path}",
-                        path = codex_source::archive_path(bundle).to_string_lossy()
+                        path = codex_source::archive_label(bundle)
                     ));
                 }
                 pets.extend(scan.pets);
@@ -82,9 +83,7 @@ pub fn scan(
                 }));
             }
             Err(message) => diagnostics.push(CatalogDiagnostic {
-                path: codex_source::archive_path(bundle)
-                    .to_string_lossy()
-                    .to_string(),
+                path: codex_source::archive_label(bundle),
                 source: "codex-builtin".into(),
                 message,
             }),

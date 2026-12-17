@@ -55,7 +55,7 @@ fn read_bundle_info(bundle: &Path) -> Option<BundleInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codex_source::{builtin_pets, read_asset_locator};
+    use crate::codex_source::{archive_paths, builtin_pets, read_asset_locator};
     use crate::pet_manifest::{sheet_height, CELL_WIDTH};
 
     #[test]
@@ -70,16 +70,16 @@ mod tests {
             path,
             version: info.version,
         };
-        let scan = builtin_pets(&bundle).expect("scan ChatGPT app.asar");
+        let scan = builtin_pets(&bundle).expect("scan ChatGPT app archives");
         assert!(scan.errors.is_empty(), "{:#?}", scan.errors);
-        if scan.pets.is_empty() {
-            // Recent ChatGPT builds (26.x) stopped shipping spritesheets inside
-            // app.asar, so an empty scan is the expected result there. The grid
-            // itself stays covered by the fixture tests in `pet_manifest` and the
-            // synthetic ASAR test in `codex_source`.
-            return;
-        }
-        assert!(scan.pets.len() >= 9, "found {} pets", scan.pets.len());
+        // ChatGPT 26.x ships the renderer (and its spritesheets) in
+        // webview.asar, while older builds kept them in app.asar.
+        assert!(
+            scan.pets.len() >= 9,
+            "found {} pets in {:?}",
+            scan.pets.len(),
+            archive_paths(&bundle)
+        );
         assert!(scan.pets.iter().any(|pet| pet.id == "codex"));
         assert!(scan.pets.iter().any(|pet| pet.id == "null-signal"));
         assert!(scan.pets.iter().all(|pet| {
