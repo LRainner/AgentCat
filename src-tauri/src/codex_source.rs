@@ -114,15 +114,28 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
     if archives.is_empty() {
         return Ok(BuiltinPetScan::default());
     }
+    let mut result = BuiltinPetScan::default();
     let mut archive_stamps = Vec::with_capacity(archives.len());
+    let mut opened: Vec<(PathBuf, AsarIndex)> = Vec::new();
+    let mut complete = true;
     for archive in &archives {
-        let metadata = fs::metadata(archive).map_err(|error| {
-            tr!(
-                "Failed to read metadata for {path}: {error}",
-                path = archive.display(),
-                error = error
-            )
-        })?;
+        let metadata = match fs::metadata(archive) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                // The updater can replace an archive between the existence
+                // check and this read; keep scanning the other archive.
+                complete = false;
+                result.errors.push((
+                    archive.display().to_string(),
+                    tr!(
+                        "Failed to read metadata for {path}: {error}",
+                        path = archive.display(),
+                        error = error
+                    ),
+                ));
+                continue;
+            }
+        };
         let modified = metadata
             .modified()
             .ok()
@@ -134,11 +147,23 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
             archive.display(),
             metadata.len()
         ));
+        match AsarIndex::open(archive) {
+            Ok(index) => opened.push((archive.clone(), index)),
+            Err(error) => {
+                complete = false;
+                result.errors.push((archive.display().to_string(), error));
+            }
+        }
+    }
+    if opened.is_empty() {
+        return Ok(result);
     }
     // Messages inside the scan result are already translated, so the language is
     // part of the key: otherwise a language switch would keep serving the
     // diagnostics rendered for the previous one. Every scanned archive's size
-    // and mtime is part of the signature too.
+    // and mtime is part of the signature too. Only complete scans (every
+    // archive was read and opened) use the cache: a partial scan caused by a
+    // transient updater race must be able to recover on the next call.
     let cache_key = format!(
         "{}:{}:{}",
         archive_stamps.join("|"),
@@ -146,18 +171,11 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
         crate::i18n::language_tag()
     );
     let cache = BUILTIN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(values) = cache.lock() {
-        if let Some(cached) = values.get(&cache_key) {
-            return Ok(cached.clone());
-        }
-    }
-
-    let mut result = BuiltinPetScan::default();
-    let mut opened: Vec<(PathBuf, AsarIndex)> = Vec::new();
-    for archive in &archives {
-        match AsarIndex::open(archive) {
-            Ok(index) => opened.push((archive.clone(), index)),
-            Err(error) => result.errors.push((archive.display().to_string(), error)),
+    if complete {
+        if let Ok(values) = cache.lock() {
+            if let Some(cached) = values.get(&cache_key) {
+                return Ok(cached.clone());
+            }
         }
     }
 
@@ -248,6 +266,11 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
                 .map(|(version, _)| *version)
                 .filter(|_| width == pet_manifest::CELL_WIDTH * 8);
             let Some(version) = version else {
+                // The single-row 1536×208 asset shipped next to each pet is a
+                // companion image, not a broken spritesheet; skip it quietly.
+                if width == pet_manifest::CELL_WIDTH * 8 && height == pet_manifest::CELL_HEIGHT {
+                    continue;
+                }
                 errors.push((
                     locator,
                     tr!(
@@ -277,13 +300,15 @@ pub fn builtin_pets(bundle: &CodexBundle) -> Result<BuiltinPetScan, String> {
             None => result.errors.extend(errors),
         }
     }
-    if let Ok(mut values) = cache.lock() {
-        values.retain(|key, _| {
-            !archives
-                .iter()
-                .any(|archive| key.starts_with(&format!("{}:", archive.display())))
-        });
-        values.insert(cache_key, result.clone());
+    if complete {
+        if let Ok(mut values) = cache.lock() {
+            values.retain(|key, _| {
+                !archives
+                    .iter()
+                    .any(|archive| key.starts_with(&format!("{}:", archive.display())))
+            });
+            values.insert(cache_key, result.clone());
+        }
     }
     Ok(result)
 }
@@ -695,6 +720,60 @@ mod tests {
             .expect("ASAR locator")
             .expect("read webview ASAR pet");
         assert_eq!(bytes, full_v2);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn builtin_scan_skips_companion_single_row_assets_without_diagnostics() {
+        let (root, resources) = temporary_bundle_resources("builtin-companion");
+        let single_row = png_with_dimensions(1536, 208);
+        let json = format!(
+            r#"{{"files":{{"assets":{{"files":{{"bsod-spritesheet-v5.only.png":{{"size":{},"offset":"0"}}}}}}}}}}"#,
+            single_row.len()
+        );
+        fs::write(
+            resources.join("webview.asar"),
+            asar_bytes(&json, &single_row),
+        )
+        .unwrap();
+
+        let bundle = CodexBundle {
+            path: root.join("ChatGPT.app"),
+            version: Some("fixture".into()),
+        };
+        let scan = builtin_pets(&bundle).expect("scan companion-only bundle");
+        assert!(scan.pets.is_empty());
+        assert!(scan.errors.is_empty(), "{:#?}", scan.errors);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn builtin_scan_keeps_other_archive_when_one_is_corrupt() {
+        let (root, resources) = temporary_bundle_resources("builtin-corrupt");
+        let full_v1: &[u8] = include_bytes!("../../fixtures/v1-pet/spritesheet.png");
+        fs::write(resources.join("webview.asar"), b"not an asar archive").unwrap();
+        let app_json = format!(
+            r#"{{"files":{{"assets":{{"files":{{"codex-spritesheet-v1.old.png":{{"size":{},"offset":"0"}}}}}}}}}}"#,
+            full_v1.len()
+        );
+        fs::write(resources.join("app.asar"), asar_bytes(&app_json, full_v1)).unwrap();
+
+        let bundle = CodexBundle {
+            path: root.join("ChatGPT.app"),
+            version: Some("fixture".into()),
+        };
+        let scan = builtin_pets(&bundle).expect("scan partially readable bundle");
+        assert_eq!(scan.pets.len(), 1);
+        assert_eq!(scan.pets[0].id, "codex");
+        assert!(scan.pets[0].spritesheet_path.contains("app.asar!/"));
+        assert_eq!(scan.errors.len(), 1);
+        assert!(
+            scan.errors[0].0.ends_with("webview.asar"),
+            "{:?}",
+            scan.errors
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

@@ -58,6 +58,22 @@ mod tests {
     use crate::codex_source::{archive_paths, builtin_pets, read_asset_locator};
     use crate::pet_manifest::{sheet_height, CELL_WIDTH};
 
+    /// Whether the installed bundle carries any `*-spritesheet-*` asset at all.
+    /// Old or minimal builds may legitimately ship none.
+    fn bundle_lists_spritesheet_assets(bundle: &CodexBundle) -> bool {
+        archive_paths(bundle).iter().any(|archive| {
+            crate::codex_source::AsarIndex::open(archive).is_ok_and(|index| {
+                index.entries.iter().any(|entry| {
+                    Path::new(&entry.path)
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .and_then(crate::codex_source::asset_identity)
+                        .is_some()
+                })
+            })
+        })
+    }
+
     #[test]
     fn scans_installed_chatgpt_bundle_when_available() {
         let path = PathBuf::from("/Applications/ChatGPT.app");
@@ -70,8 +86,15 @@ mod tests {
             path,
             version: info.version,
         };
+        let ships_spritesheets = bundle_lists_spritesheet_assets(&bundle);
         let scan = builtin_pets(&bundle).expect("scan ChatGPT app archives");
         assert!(scan.errors.is_empty(), "{:#?}", scan.errors);
+        if !ships_spritesheets {
+            // Supported old/minimal builds may legitimately ship no built-in
+            // spritesheets; the synthetic ASAR tests cover the extraction grid.
+            assert!(scan.pets.is_empty());
+            return;
+        }
         // ChatGPT 26.x ships the renderer (and its spritesheets) in
         // webview.asar, while older builds kept them in app.asar.
         assert!(
