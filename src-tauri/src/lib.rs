@@ -4,6 +4,7 @@ mod config;
 mod dsh_profile;
 mod hook_installer;
 mod hook_server;
+mod hook_trust;
 mod hook_verification;
 mod i18n;
 mod pet_catalog;

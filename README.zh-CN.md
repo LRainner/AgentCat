@@ -45,9 +45,11 @@ Agent Cat 用动画桌面宠物和实时状态，让 AI Agent 的工作过程变
 
 ### Codex
 
-Agent Cat 通过 command Hook 响应 Codex 会话。你可以在设置窗口中安装、修复、测试或卸载集成；这一过程会保留其他工具已经配置的 Hook。
+Agent Cat 通过 command Hook 响应 Codex 会话，同时适用于独立 `codex` CLI 和 ChatGPT 桌面版内置的 Codex 运行时 —— 桌面版自带一份 Codex 可执行文件，两者读取同一份 `~/.codex/hooks.json`，并共用 `~/.codex/config.toml`。你可以在设置窗口中安装、修复、测试或卸载集成；这一过程会保留其他工具已经配置的 Hook。
 
-当前集成可识别会话开始/退出、用户提示、工具调用、子 Agent、上下文压缩、权限请求、完成和任务中断事件。实时状态和任务摘要可以分别开关。
+集成共安装 12 个事件：会话开始/退出、用户提示、工具调用、子 Agent、上下文压缩、权限请求、任务完成，以及 `Interrupt`（按任务中断处理）。实时状态和任务摘要可以分别开关。
+
+Codex 只执行已信任的 Hook。新增或被修改的 Hook 会出现在 Codex 的「钩子」页面等待确认；在 `~/.codex/config.toml` 为每个已安装 Hook 记录匹配的 `trusted_hash` 之前，Agent Cat 的智能体卡片会显示「等待信任」。安装、修复或移动 Agent Cat 后，请到 Codex 的「钩子」页面确认这些 Hook。
 
 ### Claude Code
 

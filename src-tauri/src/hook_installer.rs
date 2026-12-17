@@ -6,7 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CODEX_EVENTS: [&str; 11] = [
+// Codex CLI and the Codex runtime bundled in the ChatGPT desktop app share
+// the same hook file and the same event list (`Interrupt` included).
+const CODEX_EVENTS: [&str; 12] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -17,6 +19,7 @@ const CODEX_EVENTS: [&str; 11] = [
     "PostCompact",
     "PermissionRequest",
     "Stop",
+    "Interrupt",
     "SessionEnd",
 ];
 
@@ -97,6 +100,10 @@ pub struct HookStatus {
     pub globally_disabled: bool,
     pub installed_events: usize,
     pub expected_events: usize,
+    /// Codex only: installed Agent Cat handlers whose declaration hash matches
+    /// Codex's persisted `trusted_hash`. `None` for agents without a hook
+    /// trust model.
+    pub trusted_events: Option<usize>,
     pub message: String,
 }
 
@@ -108,13 +115,42 @@ fn spec(agent: &str) -> Result<HookSpec, String> {
     }
 }
 
-pub fn supports_event(agent: &str, event: &str) -> bool {
+/// Hook event names an agent accepts in its configuration file.
+///
+/// Codex and Claude Code call the interrupt event `Interrupt`; Agent Cat's
+/// canonical event vocabulary calls the same thing `TurnInterrupted` (DSH's
+/// plugin emits that name directly). `supports_hook_event` validates the raw
+/// name from a hook payload, `canonical_event` maps either spelling onto the
+/// canonical one, and `supports_event` answers for the canonical vocabulary
+/// (including test events sent from the settings window).
+pub fn supports_hook_event(agent: &str, event: &str) -> bool {
     match agent {
         CODEX => CODEX_EVENTS.contains(&event),
         CLAUDE_CODE => CLAUDE_CODE_EVENTS.contains(&event),
         DSH => DSH_EVENTS.contains(&event),
         _ => false,
     }
+}
+
+pub fn canonical_event(agent: &str, event: &str) -> Option<String> {
+    match agent {
+        CODEX => match event {
+            "Interrupt" | "TurnInterrupted" => Some("TurnInterrupted".to_string()),
+            other => CODEX_EVENTS.contains(&other).then(|| other.to_string()),
+        },
+        CLAUDE_CODE => match event {
+            "Interrupt" | "TurnInterrupted" => Some("TurnInterrupted".to_string()),
+            other => CLAUDE_CODE_EVENTS
+                .contains(&other)
+                .then(|| other.to_string()),
+        },
+        DSH => DSH_EVENTS.contains(&event).then(|| event.to_string()),
+        _ => None,
+    }
+}
+
+pub fn supports_event(agent: &str, event: &str) -> bool {
+    canonical_event(agent, event).is_some()
 }
 
 pub(crate) fn transcript_root(agent: &str) -> Result<Option<PathBuf>, String> {
@@ -137,6 +173,7 @@ pub fn status(agent: &str) -> Result<HookStatus, String> {
             globally_disabled: false,
             installed_events: 0,
             expected_events: spec.events.len(),
+            trusted_events: (spec.agent == CODEX).then_some(0),
             message: tr!(
                 "Agent Cat hooks for {agent} are not installed yet",
                 agent = spec.display_name
@@ -151,6 +188,10 @@ pub fn status(agent: &str) -> Result<HookStatus, String> {
         .iter()
         .filter(|event| event_contains_command(&value, event, &command))
         .count();
+    // Codex does not run a handler until the user trusts it; surface how many
+    // of the installed handlers match Codex's persisted trust hashes.
+    let trusted_events = (spec.agent == CODEX)
+        .then(|| crate::hook_trust::codex_trust(path, &value, &command, spec.events).trusted);
     Ok(HookStatus {
         path: path.to_string_lossy().to_string(),
         exists: true,
@@ -158,6 +199,7 @@ pub fn status(agent: &str) -> Result<HookStatus, String> {
         globally_disabled,
         installed_events,
         expected_events: spec.events.len(),
+        trusted_events,
         message: if globally_disabled {
             tr!("Claude Code has disabled all hooks globally")
         } else if installed_events == spec.events.len() {
@@ -613,6 +655,32 @@ mod tests {
         );
         assert!(hooks_globally_disabled(CLAUDE_CODE, &root));
         assert!(!hooks_globally_disabled(CODEX, &root));
+    }
+
+    #[test]
+    fn codex_event_list_includes_interrupt_and_canonicalizes_only_it() {
+        assert_eq!(CODEX_EVENTS.len(), 12);
+        assert!(CODEX_EVENTS.contains(&"Interrupt"));
+        assert!(!CODEX_EVENTS.contains(&"TurnInterrupted"));
+        assert_eq!(
+            canonical_event(CODEX, "Interrupt").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(
+            canonical_event(CODEX, "TurnInterrupted").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(
+            canonical_event(CODEX, "PreToolUse").as_deref(),
+            Some("PreToolUse")
+        );
+        assert_eq!(canonical_event(CODEX, "Notification"), None);
+        // DSH's plugin already emits the canonical vocabulary.
+        assert_eq!(
+            canonical_event(DSH, "TurnInterrupted").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert!(!DSH_EVENTS.contains(&"Interrupt"));
     }
 
     #[test]
