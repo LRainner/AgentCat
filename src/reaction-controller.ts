@@ -5,6 +5,9 @@ import { agentSessionKey } from "./agents";
 import type { AgentEvent } from "./types";
 
 const STALLED_RETENTION_MS = 10 * 60_000;
+// Matches NOTIFICATION_TIMEOUT_MS in live-status.ts: a notification is a
+// momentary attention cue, not durable turn state.
+const NOTIFICATION_WAITING_MS = 30_000;
 
 type BaseState = "idle" | "working" | "waiting" | "stalled";
 type SessionState = {
@@ -23,6 +26,8 @@ export class ReactionController {
   private lookDirection: number | null = null;
   private queue: AnimationName[] = [];
   private playingReaction = false;
+  private notificationWaiting = false;
+  private notificationTimer: number | null = null;
 
   constructor(private readonly renderer: PetRenderer) {}
 
@@ -44,6 +49,7 @@ export class ReactionController {
     session.latestEventKeys.add(eventKey);
     this.sessions.set(sessionKey, session);
     this.terminalEvents.recordActivity(payload);
+    if (payload.event !== "Notification") this.clearNotificationWaiting();
 
     let reaction: "start" | "complete" | "failed" | null = null;
     switch (payload.event) {
@@ -73,8 +79,13 @@ export class ReactionController {
         session.compactResumeBase = null;
         break;
       case "PermissionRequest":
-      case "Notification":
         session.base = "waiting";
+        break;
+      case "Notification":
+        // Show the waiting animation briefly without pinning the session in a
+        // persistent waiting state; sessions whose base is idle are removed
+        // below as usual.
+        this.showNotificationWaiting();
         break;
       case "Stop":
         if (endsAgentTurn(payload)) {
@@ -170,6 +181,7 @@ export class ReactionController {
 
   private clearState(): void {
     for (const session of this.sessions.values()) this.clearSessionTimer(session);
+    this.clearNotificationWaiting();
     this.sessions.clear();
     this.terminalEvents.clear();
     this.base = "idle";
@@ -192,6 +204,7 @@ export class ReactionController {
       return;
     }
     if (this.base === "waiting") { this.renderer.play("waiting", { force }); return; }
+    if (this.notificationWaiting) { this.renderer.play("waiting", { force }); return; }
     if (this.base === "working") { this.renderer.play("running", { force }); return; }
     if (this.queue.length > 0) {
       if (this.playingReaction && !force) return;
@@ -216,6 +229,26 @@ export class ReactionController {
     if (bases.includes("working")) return "working";
     if (bases.includes("stalled")) return "stalled";
     return "idle";
+  }
+
+  private showNotificationWaiting(): void {
+    this.clearNotificationTimer();
+    this.notificationWaiting = true;
+    this.notificationTimer = globalThis.setTimeout(() => {
+      this.notificationTimer = null;
+      this.notificationWaiting = false;
+      if (!this.dragging) this.render(true);
+    }, NOTIFICATION_WAITING_MS);
+  }
+
+  private clearNotificationWaiting(): void {
+    this.clearNotificationTimer();
+    this.notificationWaiting = false;
+  }
+
+  private clearNotificationTimer(): void {
+    if (this.notificationTimer !== null) globalThis.clearTimeout(this.notificationTimer);
+    this.notificationTimer = null;
   }
 
   private clearSessionTimer(session: SessionState): void {

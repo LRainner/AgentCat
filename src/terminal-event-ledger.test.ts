@@ -95,6 +95,40 @@ describe("TerminalEventLedger", () => {
     expect(ledger.shouldIgnore(claudeEvent("PostToolUse", 2))).toBe(true);
   });
 
+  it("lets notifications through after a turn ended without a turn id", () => {
+    const ledger = new TerminalEventLedger();
+    const claudeEvent = (name: AgentEventName, timestamp: number): AgentEvent => ({
+      version: 1,
+      agent: "claude-code",
+      sessionId: "session",
+      event: name,
+      timestamp,
+    });
+    ledger.recordTurn(claudeEvent("Stop", 10));
+    // idle_prompt notifications arrive after Stop and carry no turn id; they
+    // must reach the status bubble / reaction layer without reopening the turn.
+    expect(ledger.shouldIgnore(claudeEvent("Notification", 20))).toBe(false);
+    // A stale notification (timestamp before Stop) is still dropped, and the
+    // turn stays terminal for ordinary late events.
+    expect(ledger.shouldIgnore(claudeEvent("Notification", 5))).toBe(true);
+    expect(ledger.shouldIgnore(claudeEvent("PostToolUse", 21))).toBe(true);
+  });
+
+  it("lets notifications through when they reference an ended turn", () => {
+    const ledger = new TerminalEventLedger();
+    const notified = { ...event("session", "turn-1", "Notification", 5), agent: "claude-code" };
+    ledger.recordTurn({ ...event("session", "turn-1", "Stop", 2), agent: "claude-code" });
+    expect(ledger.shouldIgnore(notified)).toBe(false);
+    // Ordinary events referencing the ended turn stay ignored.
+    expect(ledger.shouldIgnore({ ...event("session", "turn-1", "PostToolUse", 6), agent: "claude-code" })).toBe(true);
+  });
+
+  it("still keeps an ended session closed for notifications", () => {
+    const ledger = new TerminalEventLedger();
+    ledger.recordSessionEnd({ ...event("session", "turn-1", "SessionEnd", 2), agent: "claude-code" });
+    expect(ledger.shouldIgnore({ ...event("session", "", "Notification", 3), agent: "claude-code" })).toBe(true);
+  });
+
   it("rejects a stale session start after a turn ended without a turn id", () => {
     const ledger = new TerminalEventLedger();
     const claudeEvent = (name: AgentEventName, timestamp: number): AgentEvent => ({

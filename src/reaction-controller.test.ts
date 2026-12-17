@@ -308,12 +308,64 @@ describe("ReactionController", () => {
     vi.useRealTimers();
   });
 
-  it("switches to the waiting animation on a Claude Code notification", () => {
+  it("shows a Claude Code notification as a temporary waiting animation", () => {
     vi.useFakeTimers();
     const { calls, controller } = harness();
     controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "PreToolUse", timestamp: 1 });
+    expect(calls.at(-1)).toBe("running");
     controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Notification", timestamp: 2, message: "Claude is waiting for your input" });
     expect(calls.at(-1)).toBe("waiting");
+    vi.advanceTimersByTime(29_999);
+    expect(calls.at(-1)).toBe("waiting");
+    vi.advanceTimersByTime(1);
+    // The session is still working underneath: notification expires back to it.
+    expect(calls.at(-1)).toBe("running");
+    controller.dispose();
+    vi.useRealTimers();
+  });
+
+  it("returns to idle after a notification when nothing else is running", () => {
+    vi.useFakeTimers();
+    const { calls, controller } = harness();
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Notification", timestamp: 1, message: "Needs your attention" });
+    expect(calls.at(-1)).toBe("waiting");
+    vi.advanceTimersByTime(30_000);
+    expect(calls.at(-1)).toBe("idle");
+    // The session is not pinned in waiting: interactions work again.
+    controller.interact("waving");
+    expect(calls.at(-1)).toBe("waving");
+    controller.dispose();
+    vi.useRealTimers();
+  });
+
+  it("lets notifications after Stop display and then expire", () => {
+    vi.useFakeTimers();
+    const { calls, controller, complete } = harness();
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "PreToolUse", timestamp: 1 });
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Stop", timestamp: 2 });
+    complete();
+    complete();
+    complete();
+    complete();
+    expect(calls.at(-1)).toBe("idle");
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Notification", timestamp: 3, message: "Claude is waiting for your input" });
+    expect(calls.at(-1)).toBe("waiting");
+    vi.advanceTimersByTime(30_000);
+    expect(calls.at(-1)).toBe("idle");
+    controller.dispose();
+    vi.useRealTimers();
+  });
+
+  it("cancels the notification waiting state on the next real event", () => {
+    vi.useFakeTimers();
+    const { calls, controller } = harness();
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Notification", timestamp: 1, message: "Needs your attention" });
+    expect(calls.at(-1)).toBe("waiting");
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "UserPromptSubmit", timestamp: 2 });
+    expect(calls.at(-1)).toBe("running");
+    vi.advanceTimersByTime(30_000);
+    // The old notification timer must not flip the session back after expiry.
+    expect(calls.at(-1)).toBe("running");
     controller.dispose();
     vi.useRealTimers();
   });
