@@ -717,8 +717,14 @@ mod tests {
         assert!(!supports_event(CODEX, "Notification"));
         assert!(supports_event(CLAUDE_CODE, "TurnInterrupted"));
         // Codex and DSH keep their own vocabularies.
-        assert_eq!(canonical_event(DSH, "TurnInterrupted").as_deref(), Some("TurnInterrupted"));
-        assert_eq!(canonical_event(CODEX, "Interrupt").as_deref(), Some("TurnInterrupted"));
+        assert_eq!(
+            canonical_event(DSH, "TurnInterrupted").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(
+            canonical_event(CODEX, "Interrupt").as_deref(),
+            Some("TurnInterrupted")
+        );
         assert_eq!(canonical_event(CODEX, "Notification"), None);
     }
 

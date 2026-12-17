@@ -807,9 +807,8 @@ mod tests {
             hook_installer::CODEX,
             "TurnInterrupted"
         ));
-        // Claude Code 2.1.265 has no Interrupt hook event; a raw payload for it
-        // must still be rejected at ingestion.
-        assert!(!hook_installer::supports_hook_event(
+        // Claude Code installs Interrupt as well and normalizes it the same way.
+        assert!(hook_installer::supports_hook_event(
             hook_installer::CLAUDE_CODE,
             "Interrupt"
         ));
