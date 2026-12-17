@@ -31,7 +31,7 @@ import {
   type MessageKey,
 } from "./i18n";
 
-type HookStatus = { path: string; exists: boolean; valid: boolean; globallyDisabled: boolean; installedEvents: number; expectedEvents: number; message: string };
+type HookStatus = { path: string; exists: boolean; valid: boolean; globallyDisabled: boolean; installedEvents: number; expectedEvents: number; trustedEvents: number | null; message: string };
 type HookRuntimeStatus = { receiverRunning: boolean; socketPath: string; verifiedAt: number | null; lastRealEventAt: number | null; lastRealEvent: string | null };
 type DshHookStatus = { harnessHome: string; patchPath: string; patchExists: boolean; pluginSourceExists: boolean; installed: boolean; legacy: boolean; message: string };
 type PetDirectoryInfo = { defaultPath: string; examplePath: string };
@@ -657,6 +657,9 @@ async function refreshHookStatus(agent: IntegrationId): Promise<void> {
     ]);
     if (request !== hookRefreshRequests[agent]) return;
     const installed = status.installedEvents === status.expectedEvents;
+    // Codex does not run a hook until the user trusts it; `trustedEvents` is
+    // null for agents without that model and counts matching hashes otherwise.
+    const trustPending = status.trustedEvents !== null && status.trustedEvents < status.installedEvents;
     linkToggle.disabled = !installed || status.globallyDisabled;
     linkControl.title = status.globallyDisabled
       ? t("Claude Code has disabled all Hooks globally")
@@ -695,6 +698,11 @@ async function refreshHookStatus(agent: IntegrationId): Promise<void> {
       title.textContent = t("Status receiver is not running");
       detail.textContent = t("The Hook configuration is complete, but the local receiver is unavailable. Restart Agent Cat and test again.");
       badge.textContent = t("Restart required");
+    } else if (trustPending) {
+      card.dataset.state = "pending";
+      title.textContent = t("Codex has not trusted the Agent Cat hooks yet");
+      detail.textContent = t("Open Codex's Hooks page and trust the Agent Cat hooks, then start a task to verify.");
+      badge.textContent = t("Waiting for trust");
     } else if (runtime.verifiedAt) {
       card.dataset.state = "connected";
       title.textContent = t("{agent} status integration is working", { agent: displayName });

@@ -247,5 +247,8 @@
   "The current task was interrupted": { "en": "The current task was interrupted", "cn": "当前任务已被中断" },
   "Agent Cat could not parse the latest {agent} status": { "en": "Agent Cat could not parse the latest {agent} status", "cn": "Agent Cat 无法解析最新的 {agent} 状态" },
   "{agent} status update failed": { "en": "{agent} status update failed", "cn": "{agent} 状态更新失败" },
-  "{agent} Task": { "en": "{agent} Task", "cn": "{agent} 任务" }
+  "{agent} Task": { "en": "{agent} Task", "cn": "{agent} 任务" },
+  "Codex has not trusted the Agent Cat hooks yet": { "en": "Codex has not trusted the Agent Cat hooks yet", "cn": "Codex 尚未信任 Agent Cat 的钩子" },
+  "Open Codex's Hooks page and trust the Agent Cat hooks, then start a task to verify.": { "en": "Open Codex's Hooks page and trust the Agent Cat hooks, then start a task to verify.", "cn": "请在 Codex 的钩子页面信任 Agent Cat 的钩子，然后开始一个任务以完成验证。" },
+  "Waiting for trust": { "en": "Waiting for trust", "cn": "等待信任" }
 }

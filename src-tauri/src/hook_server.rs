@@ -435,12 +435,17 @@ fn build_event(
     show_task_summary: bool,
     timestamp: u64,
 ) -> Result<AgentEvent, String> {
-    let event = input
+    let raw_event = input
         .hook_event_name
         .ok_or_else(|| "hook_event_name missing".to_string())?;
-    if !hook_installer::supports_event(agent, &event) {
+    if !hook_installer::supports_hook_event(agent, &raw_event) {
         return Err("unsupported hook event".into());
     }
+    // Codex (CLI and the desktop app's bundled runtime) and Claude Code name
+    // the interrupt hook `Interrupt`; downstream logic handles the canonical
+    // `TurnInterrupted`, so normalize at ingestion.
+    let event = hook_installer::canonical_event(agent, &raw_event)
+        .ok_or_else(|| "unsupported hook event".to_string())?;
     let title = input
         .display_title
         .as_deref()
@@ -485,9 +490,10 @@ fn validate_incoming_event(mut event: AgentEvent) -> Result<AgentEvent, String> 
     {
         return Err("unsupported event envelope".into());
     }
-    if !hook_installer::supports_event(&event.agent, &event.event) {
+    let Some(canonical) = hook_installer::canonical_event(&event.agent, &event.event) else {
         return Err("unsupported hook event".into());
-    }
+    };
+    event.event = canonical;
     if event.session_id.is_empty() || event.session_id.chars().count() > 256 {
         return Err("invalid session id".into());
     }
@@ -776,6 +782,63 @@ mod tests {
         assert_eq!(
             incoming_agent_hint(&serde_json::to_vec(&event).unwrap()).as_deref(),
             Some("claude-code")
+        );
+    }
+
+    #[test]
+    fn codex_interrupt_is_installed_and_normalized_to_turn_interrupted() {
+        assert!(hook_installer::supports_hook_event(
+            hook_installer::CODEX,
+            "Interrupt"
+        ));
+        assert!(hook_installer::supports_event(
+            hook_installer::CODEX,
+            "TurnInterrupted"
+        ));
+        // Claude Code 2.1.265 has no Interrupt hook event; a raw payload for it
+        // must still be rejected at ingestion.
+        assert!(!hook_installer::supports_hook_event(
+            hook_installer::CLAUDE_CODE,
+            "Interrupt"
+        ));
+
+        let input: HookInput = serde_json::from_value(serde_json::json!({
+            "session_id": "codex-session",
+            "hook_event_name": "Interrupt",
+            "turn_id": "turn-9",
+            "transcript_path": "/tmp/codex.jsonl"
+        }))
+        .unwrap();
+        let event = build_event(hook_installer::CODEX, input, false, 42).unwrap();
+        assert_eq!(event.agent, hook_installer::CODEX);
+        assert_eq!(event.event, "TurnInterrupted");
+        assert_eq!(event.turn_id.as_deref(), Some("turn-9"));
+
+        // The wire payload built by the hook process already carries the
+        // canonical name; validation must keep accepting it and not double-map.
+        let decoded = decode_wire_payload(
+            &serde_json::to_vec(&HookWirePayload {
+                wire_version: 2,
+                event: event.clone(),
+                transcript_path: None,
+            })
+            .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(decoded.event.event, "TurnInterrupted");
+
+        // The canonical name and the raw hook name are both accepted from a
+        // payload, and both end up canonical.
+        let canonical = validate_incoming_event(event.clone()).unwrap();
+        assert_eq!(canonical.event, "TurnInterrupted");
+        let raw = AgentEvent {
+            event: "Interrupt".into(),
+            ..event
+        };
+        assert_eq!(
+            validate_incoming_event(raw).unwrap().event,
+            "TurnInterrupted"
         );
     }
 

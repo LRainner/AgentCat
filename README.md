@@ -45,9 +45,11 @@ The current Windows build is not code-signed. Windows SmartScreen may show a war
 
 ### Codex
 
-Agent Cat can react to Codex sessions through command hooks. The settings window can install, repair, test, and remove the integration while preserving hooks owned by other tools.
+Agent Cat can react to Codex sessions through command hooks. It works with both the standalone `codex` CLI and the Codex runtime bundled inside the ChatGPT desktop app — the desktop app ships its own Codex executable, and both read the same `~/.codex/hooks.json` and share `~/.codex/config.toml`. The settings window can install, repair, test, and remove the integration while preserving hooks owned by other tools.
 
-The integration currently recognizes session start/end, prompt, tool, subagent, compaction, permission, completion, and interrupted-turn events. Live status and task summaries can be enabled independently.
+The integration installs 12 events: session start/end, prompts, tool calls, subagents, context compaction, permission requests, completion, and `Interrupt` (reported as an interrupted turn). Live status and task summaries can be enabled independently.
+
+Codex only runs a hook after you trust it. New or edited hooks wait for review in Codex's Hooks page; until `~/.codex/config.toml` records a matching `trusted_hash` for every installed hook, Agent Cat's Agents card shows "Waiting for trust". After installing, repairing, or moving Agent Cat, confirm the hooks in Codex's Hooks page.
 
 ### Claude Code
 
