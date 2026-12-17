@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.1](https://github.com/LRainner/AgentCat/compare/v1.13.0...v1.13.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **pets:** read built-in ChatGPT pet spritesheets from webview.asar ([#75](https://github.com/LRainner/AgentCat/issues/75)) ([fc6d069](https://github.com/LRainner/AgentCat/commit/fc6d06929ccfb34f99f0893d537fb33291e3f0ce))
+
 ## [1.13.0](https://github.com/LRainner/AgentCat/compare/v1.12.1...v1.13.0) (2026-12-17)
 
 
