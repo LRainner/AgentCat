@@ -117,11 +117,12 @@ fn spec(agent: &str) -> Result<HookSpec, String> {
 
 /// Hook event names an agent accepts in its configuration file.
 ///
-/// Codex and Claude Code call the interrupt event `Interrupt`; Agent Cat's
+/// Some agents call the interrupt event `Interrupt` while Agent Cat's
 /// canonical event vocabulary calls the same thing `TurnInterrupted` (DSH's
 /// plugin emits that name directly). `supports_hook_event` validates the raw
-/// name from a hook payload, `canonical_event` maps either spelling onto the
-/// canonical one, and `supports_event` answers for the canonical vocabulary
+/// name from a hook payload against the agent's installed event list,
+/// `canonical_event` maps raw or canonical spellings of installed events onto
+/// the canonical vocabulary, and `supports_event` answers for that vocabulary
 /// (including test events sent from the settings window).
 pub fn supports_hook_event(agent: &str, event: &str) -> bool {
     match agent {
@@ -138,12 +139,9 @@ pub fn canonical_event(agent: &str, event: &str) -> Option<String> {
             "Interrupt" | "TurnInterrupted" => Some("TurnInterrupted".to_string()),
             other => CODEX_EVENTS.contains(&other).then(|| other.to_string()),
         },
-        CLAUDE_CODE => match event {
-            "Interrupt" | "TurnInterrupted" => Some("TurnInterrupted".to_string()),
-            other => CLAUDE_CODE_EVENTS
-                .contains(&other)
-                .then(|| other.to_string()),
-        },
+        CLAUDE_CODE => CLAUDE_CODE_EVENTS
+            .contains(&event)
+            .then(|| event.to_string()),
         DSH => DSH_EVENTS.contains(&event).then(|| event.to_string()),
         _ => None,
     }
@@ -681,6 +679,11 @@ mod tests {
             Some("TurnInterrupted")
         );
         assert!(!DSH_EVENTS.contains(&"Interrupt"));
+        // This branch does not install Claude Code's Interrupt (Claude support
+        // lives in the Claude integration change), so the canonical vocabulary
+        // must not accept it for Claude Code either.
+        assert_eq!(canonical_event(CLAUDE_CODE, "Interrupt"), None);
+        assert_eq!(canonical_event(CLAUDE_CODE, "TurnInterrupted"), None);
     }
 
     #[test]

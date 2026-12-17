@@ -20,9 +20,10 @@ use std::{collections::HashMap, fs, path::Path};
 
 /// Codex uses 600 seconds when a command hook leaves `timeout` out.
 const DEFAULT_COMMAND_TIMEOUT_SEC: u64 = 600;
-/// `SessionEnd` and `Interrupt` hooks clamp their timeout to at most this value.
-const SESSION_END_MAX_TIMEOUT_SEC: u64 = 600;
-const SESSION_END_DEFAULT_TIMEOUT_SEC: u64 = 600;
+/// `SessionEnd` and `Interrupt` hooks default to 1 second and clamp to at most
+/// 3 seconds (`codex-rs/hooks/src/events/session_end.rs`).
+const SESSION_END_DEFAULT_TIMEOUT_SEC: u64 = 1;
+const SESSION_END_MAX_TIMEOUT_SEC: u64 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,12 +79,18 @@ pub fn codex_trust(
                 } else {
                     declared_command
                 };
-                let matcher = group.get("matcher").and_then(Value::as_str);
+                let raw_matcher = group.get("matcher").and_then(Value::as_str);
+                let matcher = identity_matcher(event, raw_matcher);
                 let timeout = handler
                     .get("timeout")
                     .and_then(Value::as_u64)
                     .or_else(|| handler.get("timeout_sec").and_then(Value::as_u64));
-                let expected = declaration_hash(event, normalized_command, timeout, matcher);
+                let is_async = handler
+                    .get("async")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let expected =
+                    declaration_hash(event, normalized_command, timeout, matcher, is_async);
                 let key = format!(
                     "{host_path}:{}:{}:{}",
                     event_label(event),
@@ -147,6 +154,16 @@ pub fn event_label(event: &str) -> String {
     label
 }
 
+/// Codex normalizes the matcher per event before hashing
+/// (`matcher_pattern_for_event`); these events always match everything and
+/// drop any configured matcher from the hook identity.
+fn identity_matcher<'a>(event: &str, matcher: Option<&'a str>) -> Option<&'a str> {
+    match event {
+        "UserPromptSubmit" | "Stop" | "Interrupt" => None,
+        _ => matcher,
+    }
+}
+
 /// Codex's `hook_hash` for one Agent Cat command handler: `sha256:` followed by
 /// the hex digest of the normalized declaration.
 pub fn declaration_hash(
@@ -154,9 +171,10 @@ pub fn declaration_hash(
     command: &str,
     timeout: Option<u64>,
     matcher: Option<&str>,
+    is_async: bool,
 ) -> String {
     let mut handler = Map::new();
-    handler.insert("async".into(), Value::Bool(false));
+    handler.insert("async".into(), Value::Bool(is_async));
     handler.insert("command".into(), Value::String(command.to_string()));
     handler.insert(
         "timeout".into(),
@@ -199,10 +217,10 @@ pub fn parse_hook_state(text: &str) -> HashMap<String, String> {
             let Some(key_literal) = rest.strip_suffix(']') else {
                 continue;
             };
-            let Some(inner) = strip_basic_string(key_literal.trim()) else {
+            let Some(key) = parse_toml_string(key_literal) else {
                 continue;
             };
-            current = Some(unescape_basic_string(inner));
+            current = Some(key);
             continue;
         }
         let Some(key) = current.as_ref() else {
@@ -214,12 +232,29 @@ pub fn parse_hook_state(text: &str) -> HashMap<String, String> {
         let Some(value) = rest.trim_start().strip_prefix('=') else {
             continue;
         };
-        let value = value.trim();
-        if let Some(inner) = strip_basic_string(value) {
-            states.insert(key.clone(), unescape_basic_string(inner));
+        if let Some(value) = parse_toml_string(value) {
+            states.insert(key.clone(), value);
         }
     }
     states
+}
+
+/// Parse a TOML string literal: a basic `"..."` string (escapes processed) or
+/// a literal `'...'` string (no escapes; `toml_edit` picks this form for keys
+/// containing backslashes such as Windows paths).
+fn parse_toml_string(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if let Some(inner) = strip_basic_string(raw) {
+        return Some(unescape_basic_string(inner));
+    }
+    let inner = raw.strip_prefix('\'')?;
+    let end = inner.find('\'')?;
+    let rest = &inner[end + 1..];
+    if rest.is_empty() || rest.trim_start().starts_with('#') {
+        Some(inner[..end].to_string())
+    } else {
+        None
+    }
 }
 
 fn strip_basic_string(value: &str) -> Option<&str> {
@@ -381,21 +416,21 @@ mod tests {
         // The same command and event produced this trusted_hash in a real
         // ~/.codex/config.toml written by Codex 0.178.
         assert_eq!(
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None),
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None, false),
             "sha256:fcccc8301df4121db56b88625963a690cf5dcd050dd5abe9c30fc4edc69d1084"
         );
         assert_ne!(
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(3), None),
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None)
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(3), None, false),
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None, false)
         );
         assert_ne!(
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None),
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), Some("Bash"))
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None, false),
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), Some("Bash"), false)
         );
         // Extra handlers that omit `timeout` normalize to Codex's 600 seconds.
         assert_eq!(
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, None, None),
-            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(600), None)
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, None, None, false),
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(600), None, false)
         );
     }
 
@@ -466,7 +501,7 @@ model = "gpt-5"
                 "Interrupt": [{ "hooks": [{ "type": "command", "command": SAMPLE_COMMAND, "timeout": 2 }] }]
             }
         });
-        let pre_tool_hash = declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None);
+        let pre_tool_hash = declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None, false);
         // TOML basic strings interpret backslashes, so a Windows path has to be
         // escaped the same way Codex escapes it when it writes config.toml.
         let escaped_path = toml_escape(&hooks_path.display().to_string());
@@ -489,6 +524,123 @@ model = "gpt-5"
         let summary = codex_trust(&hooks_path, &hooks, SAMPLE_COMMAND, &events);
         assert_eq!(summary.installed, 3);
         assert_eq!(summary.trusted, 0);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn session_end_and_interrupt_use_codex_timeout_defaults_and_clamp() {
+        // SessionEnd/Interrupt: omitted timeout means 1s, values above 3s clamp to 3s.
+        assert_eq!(
+            declaration_hash("SessionEnd", SAMPLE_COMMAND, None, None, false),
+            declaration_hash("SessionEnd", SAMPLE_COMMAND, Some(1), None, false)
+        );
+        assert_eq!(
+            declaration_hash("Interrupt", SAMPLE_COMMAND, Some(10), None, false),
+            declaration_hash("Interrupt", SAMPLE_COMMAND, Some(3), None, false)
+        );
+        assert_ne!(
+            declaration_hash("SessionEnd", SAMPLE_COMMAND, Some(2), None, false),
+            declaration_hash("SessionEnd", SAMPLE_COMMAND, Some(3), None, false)
+        );
+        // The timeout Agent Cat writes (2s) is inside the clamp window and
+        // stays 2 seconds (distinct from both 1s and the 3s upper bound).
+        for other in [1, 3] {
+            assert_ne!(
+                declaration_hash("Interrupt", SAMPLE_COMMAND, Some(2), None, false),
+                declaration_hash("Interrupt", SAMPLE_COMMAND, Some(other), None, false)
+            );
+        }
+        // Other command hooks still default to 600s.
+        assert_eq!(
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, None, None, false),
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(600), None, false)
+        );
+    }
+
+    #[test]
+    fn matcher_is_ignored_for_events_that_codex_ignores_it_on() {
+        for event in ["UserPromptSubmit", "Stop", "Interrupt"] {
+            assert_eq!(identity_matcher(event, Some("*")), None);
+            assert_eq!(identity_matcher(event, Some("Bash")), None);
+        }
+        assert_eq!(identity_matcher("PreToolUse", Some("Bash")), Some("Bash"));
+        assert_eq!(identity_matcher("SessionEnd", Some("x")), Some("x"));
+        assert_eq!(identity_matcher("PermissionRequest", None), None);
+    }
+
+    #[test]
+    fn parse_hook_state_accepts_literal_single_quoted_keys_and_values() {
+        let text = "[hooks.state.'C:\\Users\\me\\.codex\\hooks.json:stop:0:0']\ntrusted_hash = 'sha256:abc'\n";
+        let states = parse_hook_state(text);
+        assert_eq!(
+            states
+                .get("C:\\Users\\me\\.codex\\hooks.json:stop:0:0")
+                .map(String::as_str),
+            Some("sha256:abc")
+        );
+        // Literal strings cannot contain a single quote; a malformed header is skipped.
+        assert!(
+            parse_hook_state("[hooks.state.'unterminated]\ntrusted_hash = \"sha256:abc\"\n")
+                .is_empty()
+        );
+        // Empty literal key is valid TOML.
+        assert_eq!(
+            parse_hook_state("[hooks.state.'']\ntrusted_hash = \"sha256:empty\"\n")
+                .get("")
+                .map(String::as_str),
+            Some("sha256:empty")
+        );
+    }
+
+    #[test]
+    fn trust_matches_codex_identity_with_matcher_async_and_clamped_timeouts() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "agent-cat-trust-identity-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let hooks_path = dir.join("hooks.json");
+
+        // Codex hashes the normalized identity: `Stop` drops its matcher,
+        // `PreToolUse` keeps `matcher: "Bash"` and the declared `async: true`,
+        // and `SessionEnd` without a timeout normalizes to 1 second.
+        let pre_tool_hash =
+            declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), Some("Bash"), true);
+        let stop_hash = declaration_hash("Stop", SAMPLE_COMMAND, Some(2), None, false);
+        let session_end_hash = declaration_hash("SessionEnd", SAMPLE_COMMAND, None, None, false);
+        assert_ne!(
+            stop_hash,
+            declaration_hash("Stop", SAMPLE_COMMAND, Some(2), Some("*"), false)
+        );
+        // Literal (single-quoted) entries are what toml_edit writes for keys
+        // containing backslashes, as on Windows.
+        let config = format!(
+            "[hooks.state.'{}:pre_tool_use:0:0']\ntrusted_hash = \"{pre_tool_hash}\"\n\n[hooks.state.'{}:stop:0:0']\ntrusted_hash = \"{stop_hash}\"\n\n[hooks.state.'{}:session_end:0:0']\ntrusted_hash = \"{session_end_hash}\"\n",
+            hooks_path.display(),
+            hooks_path.display(),
+            hooks_path.display()
+        );
+        fs::write(dir.join("config.toml"), config).unwrap();
+
+        let hooks = json!({
+            "hooks": {
+                "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": SAMPLE_COMMAND, "timeout": 2, "async": true }] }],
+                "Stop": [{ "matcher": "*", "hooks": [{ "type": "command", "command": SAMPLE_COMMAND, "timeout": 2 }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": SAMPLE_COMMAND }] }],
+                "Interrupt": [{ "hooks": [{ "type": "command", "command": SAMPLE_COMMAND, "timeout": 2 }] }]
+            }
+        });
+        let events = ["PreToolUse", "Stop", "SessionEnd", "Interrupt"];
+        let summary = codex_trust(&hooks_path, &hooks, SAMPLE_COMMAND, &events);
+        assert_eq!(summary.installed, 4);
+        // Interrupt has no trust record in this fixture, so it stays untrusted.
+        assert_eq!(summary.trusted, 3);
+        assert_eq!(summary.untrusted_events, vec!["Interrupt".to_string()]);
 
         fs::remove_dir_all(&dir).unwrap();
     }
