@@ -11,6 +11,7 @@ const TASK_DONE_TIMEOUT_MS = 30_000;
 const INTERRUPTED_TIMEOUT_MS = 20_000;
 const SESSION_END_TIMEOUT_MS = 10_000;
 const ERROR_TIMEOUT_MS = 30_000;
+const NOTIFICATION_TIMEOUT_MS = 30_000;
 
 type StatusTimeout =
   | { kind: "stale"; afterMs: number }
@@ -90,6 +91,7 @@ function eventPresentation(payload: AgentEvent): EventPresentation | null {
       ? transient("done", t("Manual context compaction completed"), COMPACT_DONE_TIMEOUT_MS)
       : active("thinking", t("Automatic context compaction completed. Continuing the task."));
     case "PermissionRequest": return active("waiting", t("{agent} requests confirmation. Return to {agent} to respond.", { agent: agentName }));
+    case "Notification": return transient("waiting", payload.message ?? t("{agent} sent a notification", { agent: agentName }), NOTIFICATION_TIMEOUT_MS);
     case "Stop":
       if (payload.isSubagent) return active("thinking", t("Sub-agent completed. Integrating the result."));
       if (payload.hasActiveBackgroundTasks) return active("thinking", t("Background agents are still working. Waiting for their results."));

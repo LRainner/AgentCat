@@ -128,6 +128,12 @@ pub(super) fn handle_hook_event(event: &AgentEvent, transcript_path: Option<&Pat
         entries.remove(&watch_key);
         return;
     }
+    if event.event == "Notification" {
+        // Claude Code attention pings say nothing about whether a turn is
+        // still running, so they must not open, extend, or close a transcript
+        // watch entry.
+        return;
+    }
     let keeps_working = keeps_working_after_hook(event);
     if matches!(
         event.event.as_str(),
@@ -310,6 +316,7 @@ fn commit_poll_result(
         timestamp: now_ms(),
         title: None,
         tool_name: None,
+        message: None,
         turn_id: terminal.turn_id,
         session_source: None,
         compact_trigger: None,
@@ -515,6 +522,7 @@ mod tests {
             timestamp: 1,
             title: None,
             tool_name: None,
+            message: None,
             turn_id: None,
             session_source: None,
             compact_trigger: None,

@@ -11,6 +11,7 @@ const EVENTS = new Set<AgentEventName>([
   "PreCompact",
   "PostCompact",
   "PermissionRequest",
+  "Notification",
   "Stop",
   "StopFailure",
   "TurnInterrupted",

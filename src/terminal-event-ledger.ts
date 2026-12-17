@@ -56,10 +56,18 @@ export class TerminalEventLedger {
     }
     if (terminalSession?.turnEnded && !payload.turnId) {
       if (payload.timestamp < terminalSession.latestTimestamp) return true;
-      if (startsSession || payload.event === "UserPromptSubmit" || payload.event === "SessionEnd") return false;
+      // Notifications are attention cues that Claude Code also sends between
+      // turns (for example idle_prompt after Stop), so they must pass the
+      // terminal gate without reopening the session.
+      if (
+        startsSession
+        || payload.event === "UserPromptSubmit"
+        || payload.event === "SessionEnd"
+        || payload.event === "Notification"
+      ) return false;
       return true;
     }
-    if (payload.event !== "SessionEnd" && terminalTurn) return true;
+    if (payload.event !== "SessionEnd" && payload.event !== "Notification" && terminalTurn) return true;
     const activeTurn = this.activeTurns.get(sessionKey);
     if (
       payload.turnId

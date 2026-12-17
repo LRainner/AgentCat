@@ -53,7 +53,7 @@ Codex only runs a hook after you trust it. New or edited hooks wait for review i
 
 ### Claude Code
 
-Agent Cat installs command hooks into `~/.claude/settings.json` without replacing existing Claude Code settings or hooks. It observes 13 state-relevant events covering sessions, prompts, tools and tool failures, subagents, compaction, permission requests, turn completion and API failures. The integration can be installed, tested, paused, repaired, and removed independently from Codex.
+Agent Cat installs command hooks into `~/.claude/settings.json` without replacing existing Claude Code settings or hooks. It observes 15 state-relevant events covering sessions, prompts, tools and tool failures, subagents, compaction, permission requests, attention notifications, turn completion, API failures, and interrupted turns via `Interrupt` (Claude Code 2.1.335 and later; older CLIs ignore the unknown hook entry with a warning). The integration can be installed, tested, paused, repaired, and removed independently from Codex.
 
 ### DeepSeek Harness
 

@@ -23,7 +23,10 @@ const CODEX_EVENTS: [&str; 12] = [
     "SessionEnd",
 ];
 
-const CLAUDE_CODE_EVENTS: [&str; 13] = [
+// Claude Code added the `Interrupt` hook event in 2.1.335. Agent Cat installs it
+// for the current Claude Code releases; older CLIs (e.g. 2.1.265) simply ignore
+// the unknown hook entry with an "Unknown hook event ... was ignored" warning.
+const CLAUDE_CODE_EVENTS: [&str; 15] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -34,8 +37,10 @@ const CLAUDE_CODE_EVENTS: [&str; 13] = [
     "PreCompact",
     "PostCompact",
     "PermissionRequest",
+    "Notification",
     "Stop",
     "StopFailure",
+    "Interrupt",
     "SessionEnd",
 ];
 
@@ -133,15 +138,22 @@ pub fn supports_hook_event(agent: &str, event: &str) -> bool {
     }
 }
 
+/// Map a hook event name (or an already canonical event name) onto Agent Cat's
+/// canonical event vocabulary. Codex and Claude Code name the interrupted-turn
+/// hook `Interrupt`; it is reported as `TurnInterrupted`, which is what the
+/// status bubble, ledger and animation layers already understand.
 pub fn canonical_event(agent: &str, event: &str) -> Option<String> {
     match agent {
         CODEX => match event {
             "Interrupt" | "TurnInterrupted" => Some("TurnInterrupted".to_string()),
             other => CODEX_EVENTS.contains(&other).then(|| other.to_string()),
         },
-        CLAUDE_CODE => CLAUDE_CODE_EVENTS
-            .contains(&event)
-            .then(|| event.to_string()),
+        CLAUDE_CODE => match event {
+            "Interrupt" | "TurnInterrupted" => Some("TurnInterrupted".to_string()),
+            other => CLAUDE_CODE_EVENTS
+                .contains(&other)
+                .then(|| other.to_string()),
+        },
         DSH => DSH_EVENTS.contains(&event).then(|| event.to_string()),
         _ => None,
     }
@@ -679,11 +691,41 @@ mod tests {
             Some("TurnInterrupted")
         );
         assert!(!DSH_EVENTS.contains(&"Interrupt"));
-        // This branch does not install Claude Code's Interrupt (Claude support
-        // lives in the Claude integration change), so the canonical vocabulary
-        // must not accept it for Claude Code either.
-        assert_eq!(canonical_event(CLAUDE_CODE, "Interrupt"), None);
-        assert_eq!(canonical_event(CLAUDE_CODE, "TurnInterrupted"), None);
+    }
+
+    #[test]
+    fn claude_event_list_includes_notification_and_interrupt() {
+        assert_eq!(CLAUDE_CODE_EVENTS.len(), 15);
+        assert!(CLAUDE_CODE_EVENTS.contains(&"Notification"));
+        assert!(CLAUDE_CODE_EVENTS.contains(&"Interrupt"));
+        assert!(!CLAUDE_CODE_EVENTS.contains(&"TurnInterrupted"));
+        assert!(supports_hook_event(CLAUDE_CODE, "Notification"));
+        assert!(supports_hook_event(CLAUDE_CODE, "Interrupt"));
+        assert_eq!(
+            canonical_event(CLAUDE_CODE, "Interrupt").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(
+            canonical_event(CLAUDE_CODE, "TurnInterrupted").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(
+            canonical_event(CLAUDE_CODE, "PreToolUse").as_deref(),
+            Some("PreToolUse")
+        );
+        assert!(supports_event(CLAUDE_CODE, "Notification"));
+        assert!(!supports_event(CODEX, "Notification"));
+        assert!(supports_event(CLAUDE_CODE, "TurnInterrupted"));
+        // Codex and DSH keep their own vocabularies.
+        assert_eq!(
+            canonical_event(DSH, "TurnInterrupted").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(
+            canonical_event(CODEX, "Interrupt").as_deref(),
+            Some("TurnInterrupted")
+        );
+        assert_eq!(canonical_event(CODEX, "Notification"), None);
     }
 
     #[test]
