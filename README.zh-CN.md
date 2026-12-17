@@ -53,7 +53,7 @@ Codex 只执行已信任的 Hook。新增或被修改的 Hook 会出现在 Codex
 
 ### Claude Code
 
-Agent Cat 会将 command Hook 安装到 `~/.claude/settings.json`，并保留用户已有的 Claude Code 设置和其他 Hook。当前观察 14 个与宠物状态有关的事件，覆盖会话、用户提示、工具执行与失败、子 Agent、上下文压缩、权限请求、需要注意的通知、任务完成和 API 错误。Claude Code 与 Codex 的安装、测试、暂停、修复和卸载互不影响。
+Agent Cat 会将 command Hook 安装到 `~/.claude/settings.json`，并保留用户已有的 Claude Code 设置和其他 Hook。当前观察 15 个与宠物状态有关的事件，覆盖会话、用户提示、工具执行与失败、子 Agent、上下文压缩、权限请求、需要注意的通知、任务完成、API 错误，以及通过 `Interrupt` 上报的任务中断（Claude Code 2.1.335 及以上支持；较旧的 CLI 会忽略这个未知 Hook 并给出警告）。Claude Code 与 Codex 的安装、测试、暂停、修复和卸载互不影响。
 
 ### DeepSeek Harness
 

@@ -880,6 +880,47 @@ mod tests {
     }
 
     #[test]
+    fn claude_interrupt_is_normalized_to_turn_interrupted() {
+        assert!(hook_installer::supports_hook_event(
+            hook_installer::CLAUDE_CODE,
+            "Interrupt"
+        ));
+        let input: HookInput = serde_json::from_value(serde_json::json!({
+            "session_id": "claude-session",
+            "hook_event_name": "Interrupt",
+            "turn_id": "turn-7",
+            "transcript_path": "/tmp/claude.jsonl"
+        }))
+        .unwrap();
+        let event = build_event(hook_installer::CLAUDE_CODE, input, false, 42).unwrap();
+        assert_eq!(event.agent, hook_installer::CLAUDE_CODE);
+        assert_eq!(event.event, "TurnInterrupted");
+        assert_eq!(event.turn_id.as_deref(), Some("turn-7"));
+
+        // The hook process sends the canonical name over the wire; validation
+        // accepts it without remapping and also normalizes a raw payload.
+        let decoded = decode_wire_payload(
+            &serde_json::to_vec(&HookWirePayload {
+                wire_version: 2,
+                event: event.clone(),
+                transcript_path: None,
+            })
+            .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(decoded.event.event, "TurnInterrupted");
+        let raw = AgentEvent {
+            event: "Interrupt".into(),
+            ..event
+        };
+        assert_eq!(
+            validate_incoming_event(raw).unwrap().event,
+            "TurnInterrupted"
+        );
+    }
+
+    #[test]
     fn claude_notification_keeps_only_sanitized_message_text() {
         assert!(hook_installer::supports_event(
             hook_installer::CLAUDE_CODE,
