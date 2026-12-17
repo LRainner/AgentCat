@@ -28,9 +28,7 @@ pub(super) fn installed_bundles(home: &Path) -> Vec<CodexBundle> {
         .into_iter()
         .filter_map(|(install_location, version)| {
             let app = install_location.join("app");
-            app.join("resources/app.asar")
-                .is_file()
-                .then_some((app, Some(version)))
+            has_bundle_archives(&app.join("resources")).then_some((app, Some(version)))
         })
         .collect();
     for root in roots {
@@ -135,7 +133,7 @@ fn find_app_roots(root: &Path, max_depth: usize, max_entries: usize) -> Vec<Path
             break;
         }
         visited += 1;
-        if directory.join("resources/app.asar").is_file() {
+        if has_bundle_archives(&directory.join("resources")) {
             found.push(directory);
             continue;
         }
@@ -156,6 +154,12 @@ fn find_app_roots(root: &Path, max_depth: usize, max_entries: usize) -> Vec<Path
     found
 }
 
+/// Current packages keep the renderer (and built-in pet spritesheets) in
+/// `webview.asar`; older ones only have `app.asar`. Either marks an app root.
+fn has_bundle_archives(resources: &Path) -> bool {
+    resources.join("app.asar").is_file() || resources.join("webview.asar").is_file()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,7 +169,7 @@ mod tests {
         let packages = installed_packages();
         for (location, _) in &packages {
             assert!(location.is_absolute());
-            assert!(location.join("app/resources/app.asar").is_file());
+            assert!(has_bundle_archives(&location.join("app/resources")));
         }
     }
 }
