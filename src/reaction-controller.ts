@@ -154,6 +154,10 @@ export class ReactionController {
 
   interact(animation: "waving" | "jumping"): void {
     if ((this.base !== "idle" && this.base !== "stalled") || this.dragging) return;
+    // A click is immediate user feedback: drop a temporary notification
+    // waiting overlay so the interaction plays now instead of after its timer.
+    // Persistent waiting (PermissionRequest) and dragging still gate above.
+    this.clearNotificationWaiting();
     this.replaceQueue([animation]);
   }
 

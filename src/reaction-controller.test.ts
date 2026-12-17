@@ -356,6 +356,32 @@ describe("ReactionController", () => {
     vi.useRealTimers();
   });
 
+  it("plays a click interaction immediately during a notification waiting overlay", () => {
+    vi.useFakeTimers();
+    const { calls, controller } = harness();
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "Notification", timestamp: 1, message: "Needs your attention" });
+    expect(calls.at(-1)).toBe("waiting");
+    controller.interact("waving");
+    expect(calls.at(-1)).toBe("waving");
+    // The notification timer was cleared, so expiry cannot redraw over the click.
+    vi.advanceTimersByTime(30_000);
+    expect(calls.at(-1)).toBe("waving");
+    controller.dispose();
+    vi.useRealTimers();
+  });
+
+  it("still refuses click interactions during a persistent PermissionRequest waiting state", () => {
+    vi.useFakeTimers();
+    const { calls, controller } = harness();
+    controller.setAgentEvent({ version: 1, agent: "claude-code", sessionId: "s", event: "PermissionRequest", timestamp: 1 });
+    expect(calls.at(-1)).toBe("waiting");
+    const before = calls.length;
+    controller.interact("waving");
+    expect(calls).toHaveLength(before);
+    controller.dispose();
+    vi.useRealTimers();
+  });
+
   it("cancels the notification waiting state on the next real event", () => {
     vi.useFakeTimers();
     const { calls, controller } = harness();
