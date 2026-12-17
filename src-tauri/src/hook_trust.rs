@@ -445,6 +445,10 @@ model = "gpt-5"
         );
     }
 
+    fn toml_escape(value: &str) -> String {
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
     #[test]
     fn compares_installed_handlers_with_trusted_hashes() {
         let nonce = std::time::SystemTime::now()
@@ -463,10 +467,11 @@ model = "gpt-5"
             }
         });
         let pre_tool_hash = declaration_hash("PreToolUse", SAMPLE_COMMAND, Some(2), None);
+        // TOML basic strings interpret backslashes, so a Windows path has to be
+        // escaped the same way Codex escapes it when it writes config.toml.
+        let escaped_path = toml_escape(&hooks_path.display().to_string());
         let config = format!(
-            "[hooks.state.\"{}:pre_tool_use:0:0\"]\ntrusted_hash = \"{pre_tool_hash}\"\n\n[hooks.state.\"{}:stop:0:0\"]\ntrusted_hash = \"sha256:stale\"\n",
-            hooks_path.display(),
-            hooks_path.display()
+            "[hooks.state.\"{escaped_path}:pre_tool_use:0:0\"]\ntrusted_hash = \"{pre_tool_hash}\"\n\n[hooks.state.\"{escaped_path}:stop:0:0\"]\ntrusted_hash = \"sha256:stale\"\n"
         );
         fs::write(dir.join("config.toml"), config).unwrap();
 
