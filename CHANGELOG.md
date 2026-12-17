@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.13.0](https://github.com/LRainner/AgentCat/compare/v1.12.1...v1.13.0) (2026-12-17)
+
+
+### Features
+
+* **claude-code:** support the Notification and Interrupt hooks ([#74](https://github.com/LRainner/AgentCat/issues/74)) ([97006db](https://github.com/LRainner/AgentCat/commit/97006db179798444078a36334fb41a140e4cdc90))
+* **codex:** support the Codex Interrupt hook and surface hook trust status ([#73](https://github.com/LRainner/AgentCat/issues/73)) ([ad97b60](https://github.com/LRainner/AgentCat/commit/ad97b60264990cac19c7bf8cd3450de15831cb40))
+* support ChatGPT v3 pet packs, relax DSH engines, and localize messages ([#71](https://github.com/LRainner/AgentCat/issues/71)) ([8c9b551](https://github.com/LRainner/AgentCat/commit/8c9b551b7865c6ec6ce091a3aee12e76f86b3bfc))
+
 ## [1.12.1](https://github.com/LRainner/AgentCat/compare/v1.12.0...v1.12.1) (2026-12-15)
 
 
