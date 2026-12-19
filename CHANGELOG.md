@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.2](https://github.com/LRainner/AgentCat/compare/v1.13.1...v1.13.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **windows:** detect missed fullscreen transitions in games and browsers ([#77](https://github.com/LRainner/AgentCat/issues/77)) ([0c69074](https://github.com/LRainner/AgentCat/commit/0c6907406361953959c1ad6b1936380001e33a36))
+
 ## [1.13.1](https://github.com/LRainner/AgentCat/compare/v1.13.0...v1.13.1) (2026-12-17)
 
 
