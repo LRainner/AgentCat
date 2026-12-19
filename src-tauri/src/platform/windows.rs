@@ -4,11 +4,8 @@ use std::{
     mem::size_of,
     os::windows::ffi::OsStrExt,
     path::Path,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, OnceLock,
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{mpsc, OnceLock},
+    time::Duration,
 };
 use tauri::WebviewWindow;
 use windows_sys::Win32::{
@@ -23,9 +20,9 @@ use windows_sys::Win32::{
         Shell::{SHQueryUserNotificationState, ShellExecuteW, QUNS_RUNNING_D3D_FULL_SCREEN},
         WindowsAndMessaging::{
             DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetShellWindow,
-            GetWindowRect, IsZoomed, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_LOCATIONCHANGE,
-            EVENT_SYSTEM_FOREGROUND, MSG, OBJID_WINDOW, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT,
-            WINEVENT_SKIPOWNPROCESS,
+            GetWindowInfo, GetWindowRect, GetWindowThreadProcessId, IsZoomed, TranslateMessage,
+            CHILDID_SELF, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, MSG, OBJID_WINDOW,
+            SW_SHOWNORMAL, WINDOWINFO, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_CAPTION,
         },
     },
 };
@@ -34,15 +31,11 @@ use windows_sys::Win32::{
 /// being maximised, so they would otherwise read as fullscreen.
 const SHELL_DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
 
-/// The shell query is comparatively slow and location events arrive at drag rate,
-/// so its answer is reused for a short window.
-const SHELL_STATE_TTL_MS: u64 = 200;
-
-static SENDER: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
-static REPORTED_ONCE: AtomicBool = AtomicBool::new(false);
-static LAST_REPORTED: AtomicBool = AtomicBool::new(false);
-static SHELL_CHECKED_AT: AtomicU64 = AtomicU64::new(0);
-static SHELL_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+// A single pending wakeup is enough: the worker reads the current state, not the
+// geometry from an event that might already be obsolete.
+static SENDER: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
+const SETTLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(once(0)).collect();
@@ -111,17 +104,13 @@ pub fn start_fullscreen_observer<F>(on_change: F) -> Result<(), String>
 where
     F: Fn(bool) + Send + 'static,
 {
-    let (sender, receiver) = mpsc::channel::<bool>();
+    let (sender, receiver) = mpsc::sync_channel(1);
     SENDER
         .set(sender)
         .map_err(|_| tr!("The fullscreen observer is already running"))?;
     std::thread::Builder::new()
         .name("agent-cat-fullscreen".into())
-        .spawn(move || {
-            for fullscreen in receiver {
-                on_change(fullscreen);
-            }
-        })
+        .spawn(move || observe_fullscreen(receiver, fullscreen_state, on_change))
         .map_err(|error| {
             tr!(
                 "Failed to start the fullscreen observer thread: {error}",
@@ -138,6 +127,35 @@ where
             )
         })?;
     Ok(())
+}
+
+// Foreground/resize events can precede the final DWM bounds or the switch to
+// exclusive Direct3D. Recheck once after a burst, and periodically even when
+// hooks installed successfully: a mode switch can produce no window event at all.
+fn observe_fullscreen(
+    events: mpsc::Receiver<()>,
+    mut sample: impl FnMut() -> Option<bool>,
+    mut on_change: impl FnMut(bool),
+) {
+    let mut reported = None;
+    let mut timeout = RECHECK_INTERVAL;
+    loop {
+        if let Some(fullscreen) = sample() {
+            if reported != Some(fullscreen) {
+                reported = Some(fullscreen);
+                on_change(fullscreen);
+            }
+        }
+        match events.recv_timeout(timeout) {
+            Ok(()) => {
+                // Bound expensive shell queries during drags and skip intermediate frames.
+                std::thread::sleep(Duration::from_millis(100));
+                timeout = SETTLE_INTERVAL;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => timeout = RECHECK_INTERVAL,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 fn observe_window_events() {
@@ -166,11 +184,9 @@ fn observe_window_events() {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         )
     };
-    report(is_fullscreen_active());
-    if foreground.is_null() || location.is_null() {
-        // Without hooks nothing else would notice a transition, so the desktop
-        // has to be sampled instead. This never returns.
-        poll_forever();
+    // The worker still samples periodically if either or both hooks fail.
+    if foreground.is_null() && location.is_null() {
+        return;
     }
     // Out-of-context hooks deliver events through this thread's message queue.
     let mut message = MSG::default();
@@ -179,13 +195,6 @@ fn observe_window_events() {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-    }
-}
-
-fn poll_forever() -> ! {
-    loop {
-        std::thread::sleep(Duration::from_millis(1_000));
-        report(is_fullscreen_active());
     }
 }
 
@@ -200,62 +209,37 @@ unsafe extern "system" fn window_event_proc(
 ) {
     // Location changes arrive for every window on the desktop, but only the
     // foreground window can become fullscreen.
-    if event == EVENT_OBJECT_LOCATIONCHANGE {
-        if id_object != OBJID_WINDOW
+    if event == EVENT_OBJECT_LOCATIONCHANGE
+        && (id_object != OBJID_WINDOW
             || id_child as u32 != CHILDID_SELF
-            || hwnd != unsafe { GetForegroundWindow() }
-        {
-            return;
-        }
-        report(is_fullscreen_active_throttled());
-        return;
-    }
-    report(is_fullscreen_active());
-}
-
-fn report(fullscreen: bool) {
-    // The first observation always reaches the application so the state seen at
-    // startup is applied, including when it is `false`. Later duplicates are
-    // dropped to keep location events, which arrive at drag rate, off the channel.
-    let first = !REPORTED_ONCE.swap(true, Ordering::AcqRel);
-    if !first && LAST_REPORTED.load(Ordering::Acquire) == fullscreen {
-        return;
-    }
-    LAST_REPORTED.store(fullscreen, Ordering::Release);
-    if let Some(sender) = SENDER.get() {
-        let _ = sender.send(fullscreen);
-    }
-}
-
-fn is_fullscreen_active() -> bool {
-    // An exclusive Direct3D surface keeps an ordinary window rectangle, so the
-    // shell state is the only signal for it.
-    if shell_reports_fullscreen(false) {
-        return true;
-    }
-    let hwnd = unsafe { GetForegroundWindow() };
-    !hwnd.is_null() && foreground_covers_monitor(hwnd)
-}
-
-/// The same check for the location-change path.
-///
-/// Those events arrive at drag rate, but a resize cannot change the exclusive
-/// Direct3D state, so the shell answer is reused instead of queried again.
-fn is_fullscreen_active_throttled() -> bool {
-    if shell_reports_fullscreen(true) {
-        return true;
-    }
-    let hwnd = unsafe { GetForegroundWindow() };
-    !hwnd.is_null() && foreground_covers_monitor(hwnd)
-}
-
-fn shell_reports_fullscreen(reuse_answer: bool) -> bool {
-    let now = now_millis();
-    if reuse_answer
-        && now.saturating_sub(SHELL_CHECKED_AT.load(Ordering::Acquire)) < SHELL_STATE_TTL_MS
+            || hwnd != unsafe { GetForegroundWindow() })
     {
-        return SHELL_FULLSCREEN.load(Ordering::Acquire);
+        return;
     }
+    if let Some(sender) = SENDER.get() {
+        let _ = sender.try_send(());
+    }
+}
+
+fn fullscreen_state() -> Option<bool> {
+    // An exclusive Direct3D surface can keep an ordinary window rectangle.
+    if shell_reports_fullscreen() {
+        return Some(true);
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    // A focus handoff or one of our own windows says nothing about the app
+    // behind it. Periodic samples must respect WINEVENT_SKIPOWNPROCESS too.
+    let mut pid = 0;
+    if hwnd.is_null()
+        || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+        || pid == std::process::id()
+    {
+        return None;
+    }
+    Some(foreground_covers_monitor(hwnd))
+}
+
+fn shell_reports_fullscreen() -> bool {
     let mut state = 0;
     // A failure only means the shell could not answer, which is not fullscreen.
     let result = unsafe { SHQueryUserNotificationState(&mut state) };
@@ -263,17 +247,7 @@ fn shell_reports_fullscreen(reuse_answer: bool) -> bool {
     // `QUNS_PRESENTATION_MODE` and `QUNS_BUSY` also cover presentation settings,
     // which can be enabled while no window is fullscreen, so those states are left
     // to the foreground coverage check instead of hiding the pet on their own.
-    let fullscreen = result >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN;
-    SHELL_FULLSCREEN.store(fullscreen, Ordering::Release);
-    SHELL_CHECKED_AT.store(now, Ordering::Release);
-    fullscreen
-}
-
-fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    result >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN
 }
 
 /// Reports whether the window is the shell's desktop surface.
@@ -300,18 +274,30 @@ fn foreground_covers_monitor(hwnd: HWND) -> bool {
     if is_shell_desktop_window(hwnd) {
         return false;
     }
-    // A maximised window reports a rectangle that overhangs the monitor by the
-    // invisible resize border, which would otherwise read as fullscreen.
+    let Some(monitor) = monitor_info(hwnd) else {
+        return false;
+    };
     if unsafe { IsZoomed(hwnd) } != 0 {
-        return false;
+        // Browsers and borderless games can retain WS_MAXIMIZE in fullscreen.
+        // Compare the client area in screen coordinates, not the resize border.
+        let mut info = WINDOWINFO {
+            cbSize: size_of::<WINDOWINFO>() as u32,
+            ..Default::default()
+        };
+        return unsafe { GetWindowInfo(hwnd, &mut info) } != 0
+            && maximised_covers_monitor(&info, &monitor);
     }
-    let Some(frame) = window_frame(hwnd) else {
-        return false;
-    };
-    let Some(monitor) = monitor_bounds(hwnd) else {
-        return false;
-    };
-    super::rect_covers(edges(&frame), edges(&monitor))
+    window_frame(hwnd)
+        .is_some_and(|frame| super::rect_covers(edges(&frame), edges(&monitor.rcMonitor)))
+}
+
+fn maximised_covers_monitor(window: &WINDOWINFO, monitor: &MONITORINFO) -> bool {
+    let screen = edges(&monitor.rcMonitor);
+    // Without a reserved taskbar, even a normal maximised browser with custom
+    // title-bar rendering can have a screen-sized client area.
+    let captioned = window.dwStyle & WS_CAPTION == WS_CAPTION;
+    super::rect_covers(edges(&window.rcClient), screen)
+        && !(captioned && super::rect_covers(edges(&monitor.rcWork), screen))
 }
 
 fn edges(rect: &RECT) -> super::frame::Edges {
@@ -341,7 +327,7 @@ fn window_frame(hwnd: HWND) -> Option<RECT> {
     (unsafe { GetWindowRect(hwnd, &mut fallback) } != 0).then_some(fallback)
 }
 
-fn monitor_bounds(hwnd: HWND) -> Option<RECT> {
+fn monitor_info(hwnd: HWND) -> Option<MONITORINFO> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     if monitor.is_null() {
         return None;
@@ -350,7 +336,7 @@ fn monitor_bounds(hwnd: HWND) -> Option<RECT> {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcMonitor)
+    (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info)
 }
 
 #[cfg(test)]
@@ -370,21 +356,63 @@ mod tests {
         assert!(!is_shell_desktop_window(std::ptr::null_mut()));
     }
 
-    /// The first observation has to be delivered so that a pet started while an
-    /// application is already fullscreen hides, and duplicates have to be dropped
-    /// because location events arrive at drag rate.
     #[test]
-    fn reports_the_first_observation_and_then_only_changes() {
-        let (sender, receiver) = mpsc::channel();
-        assert!(
-            SENDER.set(sender).is_ok(),
-            "the report channel is claimed once"
+    fn maximised_fullscreen_uses_the_client_area_on_its_own_monitor() {
+        let screen = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let work = RECT {
+            bottom: 1040,
+            ..screen
+        };
+        let mut monitor = MONITORINFO {
+            rcMonitor: screen,
+            rcWork: work,
+            ..Default::default()
+        };
+        let mut window = WINDOWINFO {
+            rcClient: screen,
+            ..Default::default()
+        };
+        assert!(maximised_covers_monitor(&window, &monitor));
+        window.rcClient = work;
+        assert!(!maximised_covers_monitor(&window, &monitor));
+        window.rcClient = RECT {
+            left: 0,
+            right: 1920,
+            ..screen
+        };
+        assert!(!maximised_covers_monitor(&window, &monitor));
+
+        monitor.rcWork = screen;
+        window.rcClient = screen;
+        assert!(maximised_covers_monitor(&window, &monitor));
+        window.dwStyle = WS_CAPTION;
+        assert!(!maximised_covers_monitor(&window, &monitor));
+    }
+
+    #[test]
+    fn rechecks_after_an_early_event_and_recovers_without_an_exit_event() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.try_send(()).unwrap();
+        // Startup, early resize, settled video, missed exit. Only one event.
+        let mut samples = [Some(false), Some(false), Some(true), Some(false)].into_iter();
+        let mut changes = Vec::new();
+        let mut sender = Some(sender);
+        observe_fullscreen(
+            receiver,
+            || {
+                let state = samples.next().unwrap();
+                if samples.len() == 0 {
+                    sender.take();
+                }
+                state
+            },
+            |state| changes.push(state),
         );
-        report(true);
-        assert_eq!(receiver.try_recv().ok(), Some(true));
-        report(true);
-        assert_eq!(receiver.try_recv().ok(), None);
-        report(false);
-        assert_eq!(receiver.try_recv().ok(), Some(false));
+        assert_eq!(changes, [false, true, false]);
     }
 }
